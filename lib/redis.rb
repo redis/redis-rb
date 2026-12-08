@@ -326,10 +326,12 @@ class Redis
       end
     else
       # Capture before use: the subscribed thread's teardown nils the ivar
-      # concurrently, and reading it twice would turn that race into a
-      # NoMethodError on nil instead of the SubscriptionError callers handle.
+      # concurrently. The server accepts unsubscribe commands when there are
+      # no subscriptions, so teardown code can call this defensively.
       client = @subscription_client
-      unless client
+      if client.nil?
+        return if method.end_with?("unsubscribe")
+
         raise SubscriptionError, "This client is not subscribed"
       end
 

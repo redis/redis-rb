@@ -213,15 +213,9 @@ class TestPublishSubscribe < Minitest::Test
   end
 
   def test_unsubscribe_without_a_subscribe
-    error = assert_raises Redis::SubscriptionError do
-      r.unsubscribe
-    end
-    assert_includes "This client is not subscribed", error.message
-
-    error = assert_raises Redis::SubscriptionError do
-      r.punsubscribe
-    end
-    assert_includes "This client is not subscribed", error.message
+    assert_nil r.unsubscribe
+    assert_nil r.punsubscribe
+    assert_nil r.sunsubscribe
   end
 
   def test_subscribe_past_a_timeout
