@@ -182,6 +182,36 @@ end
 MyApp.redis.incr("some-counter")
 ```
 
+### Pub/Sub and pools
+
+A subscription belongs to the `Redis` instance that opened it. A
+`ConnectionPool::Wrapper` (or a `ConnectionPool#with` block) hands each call a
+different instance, so `subscribe`, `unsubscribe` and a later re-subscribe can
+land on three different connections. `unsubscribe` on a connection with no
+subscription raises `Redis::SubscriptionError`, and the subscription on the
+original connection stays open.
+
+Keep one dedicated `Redis` instance for pub/sub, separate from the pool:
+
+```ruby
+subscriber = Redis.new(url: ENV["REDIS_URL"])
+
+Thread.new do
+  subscriber.subscribe("news") do |on|
+    on.message { |channel, message| handle(message) }
+  end
+end
+
+# Other threads publish through the pool.
+MyApp.redis.publish("news", "hello")
+
+# Call unsubscribe on the same instance that subscribed.
+subscriber.unsubscribe("news")
+```
+
+`subscribe` opens a second socket for the subscription, so the instance keeps
+its command connection free while a thread is blocked in the subscription loop.
+
 ## Ractors
 
 `Redis` instances can be used in non-main Ractors, one per Ractor. Require
