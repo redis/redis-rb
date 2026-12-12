@@ -320,5 +320,5 @@ How it works:
   serialized dispatch, reactive refresh after `CLIENT KILL`, resharding and failover coverage.
   Run with `BUNDLE_GEMFILE=cluster/Gemfile bundle exec rake test:cluster`.
 
-See also [adding-commands.md](adding-commands.md) for general conventions and
+See also [adding-commands.md](../adding-commands.md) for general conventions and
 `examples/keyspace_notifications.rb` for a runnable demo.
