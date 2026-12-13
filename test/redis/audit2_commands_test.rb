@@ -92,7 +92,59 @@ class TestAudit2Commands < Minitest::Test
     assert_equal 15, redis.selected_db,
                  "a reconnect returns to the configured database, not the previous SELECT"
     assert_equal 15, redis.dup.selected_db
+
+    redis.ping
+
+    assert_equal 15, redis.selected_db,
+                 "the reconnect happened, so the tracker must follow the configured database"
+    assert_equal 15, redis.dup.selected_db
   ensure
+    redis&.close
+  end
+
+  def test_selected_db_follows_a_raw_select_call
+    redis = _new_client(reconnect_attempts: 0)
+    redis.call("SELECT", 0)
+
+    assert_equal 0, redis.selected_db
+    assert_equal 0, redis.dup.selected_db
+
+    redis.call(:select, 15)
+
+    assert_equal 15, redis.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_follows_select_inside_a_pipeline
+    redis = _new_client(reconnect_attempts: 0)
+    redis.pipelined { |pipeline| pipeline.select(0) }
+
+    assert_equal 0, redis.selected_db
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_follows_select_inside_a_transaction
+    redis = _new_client(reconnect_attempts: 0)
+    redis.multi { |transaction| transaction.select(0) }
+
+    assert_equal 0, redis.selected_db
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_dup_keeps_an_explicit_database_override
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(0)
+    duplicate = redis.dup(db: 15)
+
+    assert_equal 15, duplicate.selected_db,
+                 "an explicit db override must win over the inherited selection"
+  ensure
+    duplicate&.close
     redis&.close
   end
 

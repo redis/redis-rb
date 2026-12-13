@@ -19,6 +19,14 @@ class Redis
       yield self
     end
 
+    # Remember a SELECT queued in the batch. Redis#pipelined and Redis#multi
+    # copy it to the wrapper after the batch succeeds.
+    def select(db)
+      reply = super
+      @db = db
+      reply
+    end
+
     def multi
       transaction = MultiConnection.new(@pipeline, @futures, client: @client, exception: @exception)
       send_command([:multi])
