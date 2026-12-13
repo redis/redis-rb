@@ -204,10 +204,14 @@ Thread.new do
     on.subscribe { |channel, count| ready << channel }
     on.message { |channel, message| handle(message) }
   end
+rescue => error
+  ready << error
 end
 
-# Wait until the subscription is active. A publish that arrives earlier is lost.
-ready.pop
+# Wait for the acknowledgement. A publish that arrives earlier is lost. A failed
+# subscribe arrives here as an exception, so this does not hang.
+result = ready.pop
+raise result if result.is_a?(Exception)
 
 # Other threads publish through the pool.
 MyApp.redis.publish("news", "hello")
