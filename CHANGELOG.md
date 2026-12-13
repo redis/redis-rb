@@ -1,3 +1,25 @@
+# Unreleased
+
+## Breaking changes
+
+- `WriteTimeoutError` and `CheckoutTimeoutError` now raise `Redis::TimeoutError` instead of
+  `Redis::ConnectionError`, matching the base `TimeoutError` that already did. Code that rescues
+  `Redis::ConnectionError` for these cases must rescue `Redis::TimeoutError`.
+
+## New features
+
+- Add `lpos`, also on `Redis::Distributed`.
+- Typed keyspace notification subscriptions default to the client's selected database instead of
+  database 0; an explicit `db:` still wins.
+
+## Bug fixes
+
+- `inherit_socket` reaches the transport configuration, so a forked client keeps it. A Sentinel
+  client accepts the option instead of crashing.
+- Errors from the subscription socket are translated to `Redis::BaseError` subclasses.
+- `connected?` on an open subscription no longer raises `NoMethodError`.
+- `zunionstore`, `zinterstore` and `zdiffstore` accept splatted keys, as `zunion` did.
+
 # 6.1.1
 
 ## Bug fixes
