@@ -184,23 +184,30 @@ MyApp.redis.incr("some-counter")
 
 ### Pub/Sub and pools
 
-A subscription belongs to the `Redis` instance that opened it. A
-`ConnectionPool::Wrapper` (or a `ConnectionPool#with` block) hands each call a
-different instance, so `subscribe`, `unsubscribe` and a later re-subscribe can
+A subscription belongs to the `Redis` instance that opened it. Each call
+through a `ConnectionPool::Wrapper`, and each separate `with` checkout, may get
+a different instance, so `subscribe`, `unsubscribe` and a later re-subscribe can
 land on three different connections. `unsubscribe` on a connection with no
 subscription raises `Redis::SubscriptionError`, and the subscription on the
 original connection stays open.
 
-Keep one dedicated `Redis` instance for pub/sub, separate from the pool:
+Keep one dedicated `Redis` instance for pub/sub, separate from the pool, and
+wait for the subscription acknowledgement before another thread publishes or
+unsubscribes:
 
 ```ruby
 subscriber = Redis.new(url: ENV["REDIS_URL"])
+ready = Queue.new
 
 Thread.new do
   subscriber.subscribe("news") do |on|
+    on.subscribe { |channel, count| ready << channel }
     on.message { |channel, message| handle(message) }
   end
 end
+
+# Wait until the subscription is active. A publish that arrives earlier is lost.
+ready.pop
 
 # Other threads publish through the pool.
 MyApp.redis.publish("news", "hello")
