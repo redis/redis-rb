@@ -71,6 +71,19 @@ class TestAudit2Commands < Minitest::Test
     redis&.close
   end
 
+  def test_typed_subscription_follows_select_after_connect
+    redis = Redis.new(db: 15, reconnect_attempts: 0)
+    redis.select(0)
+    manager = redis.keyspace_notifications
+
+    assert_equal 0, manager.send(:db_for, nil),
+                 "the manager must follow the active database, not the startup one"
+    assert_equal 0, manager.instance_variable_get(:@redis).selected_db
+  ensure
+    manager&.close
+    redis&.close
+  end
+
   def test_lpos_returns_indexes_and_supports_options
     key = "audit2:#{object_id}:lpos"
     r.rpush(key, %w[a b a c a])

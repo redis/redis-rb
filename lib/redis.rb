@@ -93,6 +93,11 @@ class Redis
     @subscription_client = nil
 
     @client = build_client
+    # RedisClient reconnects to the configured database, not the one a SELECT
+    # switched to. Keep the active database on the wrapper so #dup and
+    # keyspace notifications see the same database as the commands.
+    configured_db = @client.config.db
+    @selected_db = configured_db.is_a?(Integer) ? configured_db : 0
   end
 
   # Run code without the client reconnecting
@@ -155,6 +160,7 @@ class Redis
     # retries on the connection its manager owns.
     self.class.new(@options.merge(inherit_socket: @inherit_socket,
                                   himport_auto_prepare: @himport_auto_prepare,
+                                  db: @selected_db,
                                   **option_overrides))
   end
 
@@ -162,11 +168,27 @@ class Redis
     {
       host: @client.host,
       port: @client.port,
-      db: @client.db,
+      db: @selected_db,
       id: id,
       location: "#{@client.host}:#{@client.port}"
     }
   end
+
+  # Change the selected database and remember it for #dup and keyspace
+  # notifications. RedisClient itself always reconnects to the configured db.
+  #
+  # @param [Integer] db zero-based index of the DB to use (0 to 15)
+  # @return [String] `OK`
+  def select(db)
+    reply = super
+    @selected_db = Integer(db)
+    reply
+  end
+
+  # The database this client's commands currently use.
+  #
+  # @return [Integer]
+  attr_reader :selected_db
 
   # HIMPORT overrides adding fieldset-loss recovery on top of the transport-pure methods in
   # Commands::Hashes. The connection can be transparently replaced under the caller (reconnect

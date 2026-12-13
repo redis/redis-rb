@@ -480,9 +480,13 @@ class Redis
         return db unless db.nil?
         return 0 unless @redis.respond_to?(:_client)
 
-        # Read the configuration, not the connection: on a Sentinel client
+        # Read the tracked value, not the connection: on a Sentinel client
         # `connection` starts discovery and can fail before the first command.
-        selected = @redis._client.config.db
+        selected = if @redis.respond_to?(:selected_db)
+                     @redis.selected_db
+                   else
+                     @redis._client.config.db
+                   end
         selected.is_a?(Integer) ? selected : 0
       rescue StandardError
         0
