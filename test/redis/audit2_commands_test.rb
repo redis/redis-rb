@@ -72,7 +72,7 @@ class TestAudit2Commands < Minitest::Test
   end
 
   def test_typed_subscription_follows_select_after_connect
-    redis = Redis.new(db: 15, reconnect_attempts: 0)
+    redis = _new_client(reconnect_attempts: 0)
     redis.select(0)
     manager = redis.keyspace_notifications
 
@@ -81,6 +81,18 @@ class TestAudit2Commands < Minitest::Test
     assert_equal 0, manager.instance_variable_get(:@redis).selected_db
   ensure
     manager&.close
+    redis&.close
+  end
+
+  def test_selected_db_resets_when_transport_reconnects
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(0)
+    redis._client.close
+
+    assert_equal 15, redis.selected_db,
+                 "a reconnect returns to the configured database, not the previous SELECT"
+    assert_equal 15, redis.dup.selected_db
+  ensure
     redis&.close
   end
 

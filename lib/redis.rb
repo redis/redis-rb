@@ -95,9 +95,16 @@ class Redis
     @client = build_client
     # RedisClient reconnects to the configured database, not the one a SELECT
     # switched to. Keep the active database on the wrapper so #dup and
-    # keyspace notifications see the same database as the commands.
-    configured_db = @client.config.db
-    @selected_db = configured_db.is_a?(Integer) ? configured_db : 0
+    # keyspace notifications see the same database as the commands. Cluster
+    # clients use a different config object that has no #db; their adapter
+    # reports the only database they support.
+    configured_db = if @client.respond_to?(:config) && @client.config.respond_to?(:db)
+                      @client.config.db
+                    elsif @client.respond_to?(:db)
+                      @client.db
+                    end
+    @configured_db = configured_db.is_a?(Integer) ? configured_db : 0
+    @selected_db = @configured_db
   end
 
   # Run code without the client reconnecting
@@ -158,17 +165,21 @@ class Redis
     # live value is merged too so a later inherit_socket! call survives the duplicate.
     # Explicit overrides win — keyspace_notifications relies on this to disable transport
     # retries on the connection its manager owns.
-    self.class.new(@options.merge(inherit_socket: @inherit_socket,
-                                  himport_auto_prepare: @himport_auto_prepare,
-                                  db: @selected_db,
-                                  **option_overrides))
+    options = @options.merge(inherit_socket: @inherit_socket,
+                             himport_auto_prepare: @himport_auto_prepare,
+                             **option_overrides)
+    # A cluster config has no database option; adding one makes its constructor
+    # reject the duplicate. Standalone clients need the duplicated client to keep
+    # the active selection instead of the startup one.
+    options[:db] = selected_db unless @options.key?(:nodes)
+    self.class.new(options)
   end
 
   def connection
     {
       host: @client.host,
       port: @client.port,
-      db: @selected_db,
+      db: selected_db,
       id: id,
       location: "#{@client.host}:#{@client.port}"
     }
@@ -185,10 +196,14 @@ class Redis
     reply
   end
 
-  # The database this client's commands currently use.
+  # The database this client's commands currently use. After the transport
+  # closes, the next command reconnects to the configured database, so report
+  # that instead of the SELECT on the previous socket.
   #
   # @return [Integer]
-  attr_reader :selected_db
+  def selected_db
+    @client.connected? ? @selected_db : @configured_db
+  end
 
   # HIMPORT overrides adding fieldset-loss recovery on top of the transport-pure methods in
   # Commands::Hashes. The connection can be transparently replaced under the caller (reconnect
