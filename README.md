@@ -200,16 +200,23 @@ subscriber = Redis.new(url: ENV["REDIS_URL"])
 ready = Queue.new
 
 Thread.new do
+  started = false
   subscriber.subscribe("news") do |on|
-    on.subscribe { |channel, count| ready << channel }
+    on.subscribe do |channel, count|
+      started = true
+      ready << channel
+    end
     on.message { |channel, message| handle(message) }
   end
 rescue => error
+  raise if started
+
   ready << error
 end
 
 # Wait for the acknowledgement. A publish that arrives earlier is lost. A failed
-# subscribe arrives here as an exception, so this does not hang.
+# subscribe arrives here as an exception, so this does not hang. A failure after
+# that point leaves the thread, so Ruby reports it.
 result = ready.pop
 raise result if result.is_a?(Exception)
 
