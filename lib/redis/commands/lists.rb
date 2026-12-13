@@ -324,6 +324,38 @@ class Redis
         send_command([:lindex, key, Integer(index)])
       end
 
+      # Return the index of matching elements inside a list.
+      #
+      # Without options, the first match from the head is returned as an Integer,
+      # or nil when the element is not present. With +count:+, an Array of indexes
+      # is returned (empty when nothing matches); +count: 0+ returns every match.
+      # A negative +rank:+ searches from the tail, and +maxlen:+ limits how many
+      # elements are compared.
+      #
+      # @example First occurrence
+      #   redis.lpos("list", "a")
+      #     # => 0
+      # @example Second occurrence, then every occurrence
+      #   redis.lpos("list", "a", rank: 2)
+      #     # => 2
+      #   redis.lpos("list", "a", count: 0)
+      #     # => [0, 2, 4]
+      #
+      # @param [String] key
+      # @param [String] element value to search for
+      # @param [Integer] rank which match to return; negative values search from the tail
+      # @param [Integer] count number of matches to return; `0` returns all of them
+      # @param [Integer] maxlen maximum number of elements to compare
+      # @return [Integer, Array<Integer>, nil]
+      def lpos(key, element, rank: nil, count: nil, maxlen: nil)
+        args = [:lpos, key, element]
+        args << "RANK" << Integer(rank) if rank
+        args << "COUNT" << Integer(count) unless count.nil?
+        args << "MAXLEN" << Integer(maxlen) if maxlen
+
+        send_command(args)
+      end
+
       # Insert an element before or after another element in a list.
       #
       # @param [String] key
