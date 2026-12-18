@@ -67,10 +67,9 @@ class TestSubscriptionErrors < Minitest::Test
     RedisMock.start(method => ->(*_) { :close }) do |port|
       redis = Redis.new(port: port)
 
-      error = assert_raises(Redis::ConnectionError) do
+      assert_raises(Redis::ConnectionError) do
         redis.public_send(method, channel) { |on| on.public_send(callback) {} }
       end
-      assert_kind_of Redis::BaseError, error
     ensure
       redis&.close
     end
