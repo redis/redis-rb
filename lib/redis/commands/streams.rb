@@ -32,9 +32,9 @@ class Redis
       # Add new entry to the stream.
       #
       # @example Without options
-      #   redis.xadd('mystream', f1: 'v1', f2: 'v2')
+      #   redis.xadd('mystream', { f1: 'v1', f2: 'v2' })
       # @example With options
-      #   redis.xadd('mystream', { f1: 'v1', f2: 'v2' }, id: '0-0', maxlen: 1000, approximate: true, nomkstream: true)
+      #   redis.xadd('mystream', { f1: 'v1', f2: 'v2' }, id: '0-1', maxlen: 1000, approximate: true, nomkstream: true)
       # @example Idempotent production (Redis 8.6)
       #   redis.xadd('mystream', { f1: 'v1' }, idmp: ['producer-1', 'msg-42'])
       #   redis.xadd('mystream', { f1: 'v1' }, idmpauto: 'producer-1')
