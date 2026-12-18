@@ -34,6 +34,14 @@ class Redis
       @pending_writes_lock.synchronize { @pending_writes -= 1 }
     end
 
+    # Redis#connected? checks both sockets. The subscription socket is a
+    # RedisClient::PubSub, which has no connected?/revalidate of its own, so this reports
+    # only that the wrapper was not closed by us. A socket dropped by the server is found
+    # on the next read, which raises and closes the wrapper through Redis#_subscription.
+    def connected?
+      !@closed
+    end
+
     def subscribe(*channels, &block)
       subscription("subscribe", "unsubscribe", channels, block)
     end

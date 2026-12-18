@@ -105,7 +105,8 @@ class Redis
     end
   end
 
-  # Test whether or not the client is connected
+  # Test whether the command client is connected or a subscription wrapper is still open.
+  # A dropped subscription socket is detected on the next read, not here.
   def connected?
     @client.connected? || @subscription_client&.connected?
   end
@@ -335,6 +336,13 @@ class Redis
 
       client.call_v([method].concat(channels))
     end
+  rescue ::RedisClient::Error => error
+    # The subscription socket is a raw RedisClient::PubSub, so its read and write errors
+    # (connection loss, a server error reply to UNSUBSCRIBE, ...) arrive untranslated. Like every
+    # other public path, callers must see a Redis:: error so `rescue Redis::BaseError` works.
+    raise if Client.resp3_unsupported?(error)
+
+    Client.translate_error!(error)
   end
 end
 

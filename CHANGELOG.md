@@ -1,3 +1,10 @@
+# Unreleased
+
+## Bug fixes
+
+- Errors from the subscription socket are translated to `Redis::BaseError` subclasses, and
+  `connected?` no longer raises `NoMethodError` while a subscription is open. (#1428)
+
 # 6.1.1
 
 ## Bug fixes
