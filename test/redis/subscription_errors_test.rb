@@ -25,7 +25,7 @@ class TestSubscriptionErrors < Minitest::Test
   def test_connected_is_true_while_subscribed
     subscribed = Queue.new
 
-    RedisMock.start_with_handler(pubsub_handler(subscribed)) do |port|
+    RedisMock.start_with_handler(pubsub_handler) do |port|
       redis = Redis.new(port: port)
       thread = Thread.new do
         redis.subscribe("news") do |on|
@@ -52,7 +52,7 @@ class TestSubscriptionErrors < Minitest::Test
 
   # Minimal RESP2/RESP3 server: HELLO and CLIENT SETINFO succeed, SUBSCRIBE is
   # acknowledged, and UNSUBSCRIBE reports a count of zero.
-  def pubsub_handler(_subscribed)
+  def pubsub_handler
     lambda do |session|
       while (line = session.gets)
         argc = line[1..-3].to_i
