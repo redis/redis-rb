@@ -1,3 +1,10 @@
+# Unreleased
+
+## Breaking changes
+
+- Typed keyspace notification subscriptions default to the client's selected database instead of
+  database 0; an explicit `db:` still wins. (#1431)
+
 # 6.1.1
 
 ## Bug fixes

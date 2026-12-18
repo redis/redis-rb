@@ -91,6 +91,18 @@ class Redis
     @subscription_client = nil
 
     @client = build_client
+    # RedisClient reconnects to the configured database, not the one a SELECT
+    # switched to. Keep the active database on the wrapper so #dup and
+    # keyspace notifications see the same database as the commands. Cluster
+    # clients use a different config object that has no #db; their adapter
+    # reports the only database they support.
+    configured_db = if @client.respond_to?(:config) && @client.config.respond_to?(:db)
+      @client.config.db
+    elsif @client.respond_to?(:db)
+      @client.db
+    end
+    @configured_db = configured_db.is_a?(Integer) ? configured_db : 0
+    @selected_db = @configured_db
   end
 
   # Run code without the client reconnecting
@@ -126,14 +138,36 @@ class Redis
   end
 
   def pipelined(exception: true)
+    connection = nil
     synchronize do |client|
-      client.pipelined(exception: exception) do |raw_pipeline|
-        yield PipelinedConnection.new(raw_pipeline, client: client, exception: exception)
+      # Collect results even when exception is true so successful commands before
+      # an error still resolve their futures; the futures raise the error.
+      client.pipelined(exception: false) do |raw_pipeline|
+        connection = PipelinedConnection.new(raw_pipeline, client: client, exception: exception)
+        yield connection
       end
     end
   rescue ::RedisClient::Error => error
     # With sentinels, @client is a plain RedisClient that doesn't translate its own errors.
     Client.translate_error!(error)
+  ensure
+    # Run on error too: a pipeline can apply an earlier SELECT before a later command raises.
+    remember_selected_db(connection)
+  end
+
+  # Commands::Transactions#multi yields the connection. Keep it so a SELECT
+  # queued in the transaction reaches #selected_db once the transaction runs.
+  def multi
+    connection = nil
+    begin
+      super do |raw_multi|
+        connection = raw_multi
+        yield raw_multi
+      end
+    ensure
+      # An aborted transaction leaves the queued SELECT futures unset, so #db returns nil.
+      remember_selected_db(connection)
+    end
   end
 
   def id
@@ -150,19 +184,33 @@ class Redis
     # duplicate keeps the caller's settings instead of silently reverting to defaults.
     # Explicit overrides win — keyspace_notifications relies on this to disable transport
     # retries on the connection its manager owns.
-    self.class.new(@options.merge(inherit_socket: @inherit_socket,
-                                  himport_auto_prepare: @himport_auto_prepare,
-                                  **option_overrides))
+    options = @options.merge(inherit_socket: @inherit_socket,
+                             himport_auto_prepare: @himport_auto_prepare,
+                             **option_overrides)
+    # A cluster config has no database option; adding one makes its constructor
+    # reject the duplicate. Standalone clients need the duplicated client to keep
+    # the active selection instead of the startup one.
+    options[:db] = selected_db unless @options.key?(:nodes) || option_overrides.key?(:db)
+    self.class.new(options)
   end
 
   def connection
     {
       host: @client.host,
       port: @client.port,
-      db: @client.db,
+      db: selected_db,
       id: id,
       location: "#{@client.host}:#{@client.port}"
     }
+  end
+
+  # The database this client's commands currently use. After the transport
+  # closes, the next command reconnects to the configured database, so report
+  # that instead of the SELECT on the previous socket.
+  #
+  # @return [Integer]
+  def selected_db
+    @client.connected? ? @selected_db : @configured_db
   end
 
   # HIMPORT overrides adding fieldset-loss recovery on top of the transport-pure methods in
@@ -249,15 +297,54 @@ class Redis
   # path means they fall back to RESP2 against pre-HELLO servers just like single commands do.
   def synchronize
     @monitor.synchronize do
+      reset_selected_db_if_disconnected
       with_protocol_fallback do
         yield(@client)
       end
     end
   end
 
+  # A reconnect returns to the configured database, so a SELECT made on an
+  # earlier socket must not outlive it. Checked before each command, while the
+  # monitor is held, so #selected_db and #dup stay truthful after a close.
+  def reset_selected_db_if_disconnected
+    return if @selected_db == @configured_db
+    return unless @client.respond_to?(:connected?)
+
+    @selected_db = @configured_db unless @client.connected?
+  rescue ::RedisClient::Error
+    @selected_db = @configured_db
+  end
+
+  # A SELECT changes the database on the connection, including raw
+  # `call("SELECT", n)`. Record it on the same path every command uses.
+  def track_database_selection(command)
+    return unless command.is_a?(Array) && command.size == 2
+
+    name = command[0]
+    return unless name == :select || (name.is_a?(String) && name.casecmp?("select"))
+
+    @selected_db = Integer(command[1])
+  rescue ArgumentError, TypeError
+    nil
+  end
+
+  # A pipeline or transaction can queue SELECT. Apply the last successful one
+  # after the whole batch returns, the same point the server applies it.
+  def remember_selected_db(connection)
+    db = connection&.db
+    return if db.nil? || @options.key?(:nodes)
+
+    @selected_db = Integer(db)
+  rescue ArgumentError, TypeError
+    nil
+  end
+
   def send_command(command, &block)
     synchronize do |client|
-      client.call_v(command, &block)
+      reply = client.call_v(command, &block)
+      track_database_selection(command)
+      reply
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)
