@@ -1,3 +1,9 @@
+# Unreleased
+
+## New features
+
+- Add `lpos`, also on `Redis::Distributed`. (#1430)
+
 # 6.1.1
 
 ## Bug fixes

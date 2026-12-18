@@ -734,6 +734,11 @@ class Redis
       node_for(key).lindex(key, index)
     end
 
+    # Return the index of matching elements inside a list.
+    def lpos(key, element, **options)
+      node_for(key).lpos(key, element, **options)
+    end
+
     # Insert an element before or after another element in a list.
     def linsert(key, where, pivot, value)
       node_for(key).linsert(key, where, pivot, value)
