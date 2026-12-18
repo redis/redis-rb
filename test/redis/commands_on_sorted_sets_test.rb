@@ -45,4 +45,25 @@ class TestCommandsOnSortedSets < Minitest::Test
       assert_predicate score, :nan?
     end
   end
+
+  def test_variadic_zset_store_keys
+    target_version("6.2") do
+      r.zadd 'foo', 1, 's1'
+      r.zadd 'foo', 3, 's2'
+      r.zadd 'bar', 2, 's1'
+      r.zadd 'bar', 4, 's3'
+
+      assert_equal 3, r.zunionstore('union', 'foo', 'bar')
+      assert_equal %w[s1 s2 s3], r.zrange('union', 0, -1)
+
+      assert_equal 1, r.zinterstore('intersection', 'foo', 'bar', weights: [2, 1], aggregate: :sum)
+      assert_equal [['s1', 4.0]], r.zrange('intersection', 0, -1, with_scores: true)
+
+      assert_equal 1, r.zdiffstore('difference', 'foo', 'bar')
+      assert_equal ['s2'], r.zrange('difference', 0, -1)
+
+      assert_equal 3, r.zunionstore('array_union', %w[foo bar])
+      assert_equal %w[s1 s2 s3], r.zrange('array_union', 0, -1)
+    end
+  end
 end

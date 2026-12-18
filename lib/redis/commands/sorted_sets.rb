@@ -1028,7 +1028,7 @@ class Redis
         send_command(command, &block)
       end
 
-      def _zsets_operation_store(cmd, destination, keys, weights: nil, aggregate: nil)
+      def _zsets_operation_store(cmd, destination, *keys, weights: nil, aggregate: nil)
         keys.flatten!(1)
         command = [cmd, destination, keys.size].concat(keys)
 
