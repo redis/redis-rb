@@ -7,9 +7,12 @@ require "redis"
 # Standalone on purpose: these checks do not need a running Redis server.
 class TestTimeoutErrorMapping < Minitest::Test
   def test_all_timeout_errors_map_to_redis_timeout_with_message
-    timeout_classes = [RedisClient::TimeoutError, RedisClient::ReadTimeoutError]
-    timeout_classes << RedisClient::WriteTimeoutError if defined?(RedisClient::WriteTimeoutError)
-    timeout_classes << RedisClient::CheckoutTimeoutError if defined?(RedisClient::CheckoutTimeoutError)
+    timeout_classes = [
+      RedisClient::TimeoutError,
+      RedisClient::ReadTimeoutError,
+      RedisClient::WriteTimeoutError,
+      RedisClient::CheckoutTimeoutError,
+    ]
 
     timeout_classes.each do |klass|
       message = "timeout from #{klass}"
