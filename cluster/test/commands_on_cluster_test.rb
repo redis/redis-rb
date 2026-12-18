@@ -7,6 +7,11 @@ require "helper"
 class TestClusterCommandsOnCluster < Minitest::Test
   include Helper::Cluster
 
+  def test_client_initializes_with_cluster_config
+    assert_equal 0, redis.selected_db,
+                 "cluster construction must not read a standalone-only config.db"
+  end
+
   def test_cluster_addslots
     assert_raises(Redis::Cluster::OrchestrationCommandNotSupported, 'CLUSTER ADDSLOTS command should be...') do
       redis.cluster(:addslots, 0, 1, 2)
