@@ -139,30 +139,35 @@ class Redis
 
   def pipelined(exception: true)
     connection = nil
-    results = synchronize do |client|
-      client.pipelined(exception: exception) do |raw_pipeline|
+    synchronize do |client|
+      # Collect results even when exception is true so successful commands before
+      # an error still resolve their futures; the futures raise the error.
+      client.pipelined(exception: false) do |raw_pipeline|
         connection = PipelinedConnection.new(raw_pipeline, client: client, exception: exception)
         yield connection
       end
     end
-    remember_selected_db(connection)
-    results
   rescue ::RedisClient::Error => error
     # With sentinels, @client is a plain RedisClient that doesn't translate its own errors.
     Client.translate_error!(error)
+  ensure
+    # Run on error too: a pipeline can apply an earlier SELECT before a later command raises.
+    remember_selected_db(connection)
   end
 
   # Commands::Transactions#multi yields the connection. Keep it so a SELECT
   # queued in the transaction reaches #selected_db once the transaction runs.
   def multi
     connection = nil
-    results = super do |raw_multi|
-      connection = raw_multi
-      yield raw_multi
+    begin
+      super do |raw_multi|
+        connection = raw_multi
+        yield raw_multi
+      end
+    ensure
+      # An aborted transaction leaves the queued SELECT futures unset, so #db returns nil.
+      remember_selected_db(connection)
     end
-    # A nil result means WATCH aborted EXEC, so the server did not run the queued SELECT.
-    remember_selected_db(connection) unless results.nil?
-    results
   end
 
   def id

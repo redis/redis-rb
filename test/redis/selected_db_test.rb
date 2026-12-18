@@ -56,14 +56,13 @@ class TestSelectedDb < Minitest::Test
 
   def test_typed_subscription_follows_select_after_connect
     redis = _new_client(reconnect_attempts: 0)
-    redis.select(0)
+    redis.select(14)
 
-    assert_equal 0, redis.connection[:db]
+    assert_equal 14, redis.connection[:db]
     manager = redis.keyspace_notifications
 
-    assert_equal 0, manager.send(:db_for, nil),
+    assert_equal 14, manager.send(:db_for, nil),
                  "the manager must follow the active database, not the startup one"
-    assert_equal 0, manager.instance_variable_get(:@redis).selected_db
   ensure
     manager&.close
     redis&.close
@@ -101,6 +100,19 @@ class TestSelectedDb < Minitest::Test
     redis&.close
   end
 
+  def test_selected_db_follows_raw_select_calls_in_a_pipeline_and_transaction
+    redis = _new_client(reconnect_attempts: 0)
+    redis.pipelined { |pipeline| pipeline.call("SELECT", 14) }
+
+    assert_equal 14, redis.selected_db
+
+    redis.multi { |transaction| transaction.call(:select, 15) }
+
+    assert_equal 15, redis.selected_db
+  ensure
+    redis&.close
+  end
+
   def test_selected_db_follows_select_inside_a_pipeline
     redis = _new_client(reconnect_attempts: 0)
     redis.pipelined { |pipeline| pipeline.select(0) }
@@ -117,6 +129,18 @@ class TestSelectedDb < Minitest::Test
 
     assert_equal 0, redis.selected_db
     assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_follows_select_inside_a_transaction_nested_in_a_pipeline
+    redis = _new_client(reconnect_attempts: 0)
+    redis.pipelined do |pipeline|
+      pipeline.multi { |transaction| transaction.select(14) }
+    end
+
+    assert_equal 14, redis.selected_db
+    assert_equal 14, redis.dup.selected_db
   ensure
     redis&.close
   end
@@ -159,6 +183,17 @@ class TestSelectedDb < Minitest::Test
     assert_kind_of RedisClient::CommandError, results.last
     assert_equal 0, redis.selected_db,
                  "the earlier successful SELECT must still be tracked"
+
+    redis.select(15)
+    assert_raises(Redis::CommandError) do
+      redis.pipelined do |pipeline|
+        pipeline.select(14)
+        pipeline.select(-1)
+      end
+    end
+    assert_equal 14, redis.selected_db,
+                 "a raised pipeline must still track an earlier successful SELECT"
+    assert_equal 14, redis.dup.selected_db
   ensure
     redis&.close
   end

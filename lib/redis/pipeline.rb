@@ -4,11 +4,12 @@ require "delegate"
 
 class Redis
   class PipelinedConnection
-    def initialize(pipeline, futures = [], client: pipeline, exception: true)
+    def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil)
       @pipeline = pipeline
       @client = client
       @futures = futures
       @exception = exception
+      @selections = selections || []
     end
 
     include Commands
@@ -17,26 +18,18 @@ class Redis
       yield self
     end
 
-    # Remember each SELECT queued in the batch. Redis#pipelined and Redis#multi
-    # copy the last successful one to the wrapper after the batch returns.
-    def select(db)
-      reply = super
-      (@selects ||= []) << [db, reply]
-      reply
-    end
-
     # Return the last queued database whose SELECT reply succeeded.
     def db
-      return unless @selects
-
-      @selects.reverse_each do |queued_db, reply|
+      @selections.reverse_each do |queued_db, reply|
         return queued_db if select_succeeded?(reply)
       end
       nil
     end
 
     def multi
-      transaction = MultiConnection.new(@pipeline, @futures, client: @client, exception: @exception)
+      transaction = MultiConnection.new(
+        @pipeline, @futures, client: @client, exception: @exception, selections: @selections
+      )
       send_command([:multi])
       size = @futures.size
       yield transaction
@@ -66,6 +59,7 @@ class Redis
         future._set(result)
       end
       @futures << future
+      track_selection(command, future)
       future
     end
 
@@ -76,6 +70,15 @@ class Redis
       end
       @futures << future
       future
+    end
+
+    def track_selection(command, future)
+      return unless command.is_a?(Array) && command.size == 2
+
+      name = command[0]
+      return unless name == :select || (name.is_a?(String) && name.casecmp?("select"))
+
+      @selections << [command[1], future]
     end
   end
 
