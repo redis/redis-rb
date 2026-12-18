@@ -869,7 +869,7 @@ class Redis
       #     # => 4
       #
       # @param [String] destination destination key
-      # @param [Array<String>] keys source keys
+      # @param [String, Array<String>] keys one or more source keys
       # @param [Hash] options
       #   - `:weights => [Array<Float>]`: weights to associate with source
       #   sorted sets
@@ -911,7 +911,7 @@ class Redis
       #     # => 8
       #
       # @param [String] destination destination key
-      # @param [Array<String>] keys source keys
+      # @param [String, Array<String>] keys one or more source keys
       # @param [Hash] options
       #   - `:weights => [Float, Float, ...]`: weights to associate with source
       #   sorted sets
@@ -956,7 +956,7 @@ class Redis
       #     # => 1
       #
       # @param [String] destination destination key
-      # @param [Array<String>] keys source keys
+      # @param [String, Array<String>] keys one or more source keys
       # @return [Integer] number of elements in the resulting sorted set
       def zdiffstore(*args)
         _zsets_operation_store(:zdiffstore, *args)
@@ -1028,7 +1028,8 @@ class Redis
         send_command(command, &block)
       end
 
-      def _zsets_operation_store(cmd, destination, keys, weights: nil, aggregate: nil)
+      def _zsets_operation_store(cmd, destination, *keys, weights: nil, aggregate: nil)
+        # Accept both `zunionstore(dest, [a, b])` and `zunionstore(dest, a, b)`.
         keys.flatten!(1)
         command = [cmd, destination, keys.size].concat(keys)
 

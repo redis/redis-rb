@@ -1,3 +1,9 @@
+# Unreleased
+
+## Bug fixes
+
+- `zunionstore`, `zinterstore` and `zdiffstore` accept splatted keys, as `zunion` does. (#1429)
+
 # 6.1.1
 
 ## Bug fixes
