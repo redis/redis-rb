@@ -19,8 +19,8 @@ class TestInheritSocket < Minitest::Test
     # Sentinel clients don't implement inherit_socket!; construction must still accept the option.
     sentinel = Redis.new(name: "mymaster", sentinels: [{ host: "127.0.0.1", port: 1 }],
                          inherit_socket: true)
-    assert_instance_of Redis, sentinel
-    assert_instance_of Redis, sentinel.dup
+    assert_equal true, sentinel._client.config.inherit_socket
+    assert_equal true, sentinel.dup._client.config.inherit_socket
   end
 
   def test_inherit_socket_survives_the_resp2_fallback_rebuild
