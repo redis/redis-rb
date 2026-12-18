@@ -309,13 +309,19 @@ Two layers are needed because they see different things:
 
 | | Operation hook | Attempt hook |
 | --- | --- | --- |
-| Where | A module prepended onto `Redis`, around command execution, `pipelined` and `multi` | A redis-client middleware (`connect`, `call`, `call_pipelined`) |
+| Where | A module prepended onto `Redis`, around command execution, `pipelined` and `multi`; also around `multi` of the cluster transaction adapter | A redis-client middleware (`connect`, `call`, `call_pipelined`) |
 | Sees | What the application asked for and the error it finally gets | Each network attempt, the node it went to, each connection opened |
 | Does not see | Retries, which happen inside the driver | Which application-level operation an attempt belongs to |
 | Records | `db.client.operation.duration`, the surfaced error | Failed attempts that are retried, `db.client.connection.create_time` |
 
 Because the operation hook is on `Redis`, it covers standalone and Sentinel clients, `Redis::Cluster`
 (a subclass) and `Redis::Distributed` (whose nodes are `Redis` objects) with the same code.
+
+One path does not go through `Redis`: in a cluster, `watch` yields a
+`Redis::Cluster::TransactionAdapter`, and the `multi` called on it executes the transaction
+directly on the watched node. The same operation hook is therefore also installed on the
+adapter's `multi`, so a watched cluster transaction is measured as a `MULTI` operation like any
+other. See [Known limits](#known-limits) for what else happens inside a cluster `watch` block.
 
 Both hooks are installed by the first `init` that enables metrics. The middleware is registered
 globally with redis-client, which is how it reaches the node connections of a cluster and
@@ -502,8 +508,10 @@ Where the design differs from the HLD, and why:
   - With the cluster client's non-default concurrency models, node calls run on worker threads
     and their failed attempts are not attributed to the operation. The operation's duration and
     surfaced error are still recorded.
-  - Transactions started through `watch` run on a dedicated adapter and record the surfaced
-    error and duration only.
+  - Inside a `watch` block, the `multi` is measured as a `MULTI` operation. The `WATCH` itself
+    and commands sent on the block's argument outside `multi` (typically the reads that decide
+    whether to run the transaction) go straight to the driver: they are not operations, so they
+    record no duration and no error.
 - **`init` after clients exist** applies to them, but the `otel_config:` of a client is read only
   when the client is created.
 - **Metrics of the OTel Ruby SDK are in development status** and its API still changes between
