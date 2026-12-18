@@ -70,6 +70,10 @@ class Redis
       call_v([:sunsubscribe, *channels])
     end
 
+    def connected?
+      !@closed
+    end
+
     def close
       # Serialized with every write and guarded read: freeing the connection
       # under either crashes the process on the hiredis driver.
