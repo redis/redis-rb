@@ -1,3 +1,10 @@
+# Unreleased
+
+## Bug fixes
+
+- `inherit_socket` reaches the transport configuration, so a forked client keeps it. A Sentinel
+  client accepts the option instead of crashing. (#1426)
+
 # 6.1.1
 
 ## Bug fixes
