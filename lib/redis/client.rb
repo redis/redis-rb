@@ -5,6 +5,7 @@ class Redis
     ERROR_MAPPING = {
       RedisClient::ConnectionError => Redis::ConnectionError,
       RedisClient::CommandError => Redis::CommandError,
+      RedisClient::TimeoutError => Redis::TimeoutError,
       RedisClient::ReadTimeoutError => Redis::TimeoutError,
       RedisClient::CannotConnectError => Redis::CannotConnectError,
       RedisClient::AuthenticationError => Redis::CannotConnectError,
