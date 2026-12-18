@@ -345,6 +345,48 @@ class TestPublishSubscribe < Minitest::Test
     assert_empty @events
   end
 
+  def test_connected_is_true_while_subscribed
+    subscribed = Queue.new
+    subscriber = nil
+    thread = new_thread do |r|
+      subscriber = r
+      r.subscribe(channel_name) do |on|
+        on.subscribe { subscribed << true }
+        on.message { |_channel, _message| r.unsubscribe }
+      end
+    end
+
+    subscribed.pop
+    assert subscriber.connected?
+
+    redis.publish(channel_name, "done")
+    thread.join
+  end
+
+  def test_subscription_connection_error_is_a_redis_error
+    pubsub = Object.new
+    pubsub.define_singleton_method(:call_v) { |_command| "OK" }
+    pubsub.define_singleton_method(:next_event) do |_timeout|
+      raise RedisClient::ConnectionError, "connection lost"
+    end
+    pubsub.define_singleton_method(:close) { nil }
+
+    client = Object.new
+    client.define_singleton_method(:pubsub) { pubsub }
+
+    redis = Redis.new(OPTIONS)
+    redis.define_singleton_method(:synchronize) do |&block|
+      block.call(client)
+    end
+
+    error = assert_raises(Redis::ConnectionError) do
+      redis.subscribe("ch") {}
+    end
+    assert_equal "connection lost", error.message
+  ensure
+    redis&.close
+  end
+
   def test_subscribe_delivers_a_message_arriving_in_parts
     skip("hiredis-client cannot resume a read that timed out mid-message") if ENV["DRIVER"] == "hiredis"
 
