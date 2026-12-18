@@ -83,7 +83,7 @@ class Redis
     # Kept in @options: the transport (RedisClient::Config) reads :inherit_socket itself when it
     # decides whether a forked child may reuse the inherited socket. Stripping the option here
     # left the documented setting silently unapplied to the connection. The value is mirrored so
-    # #dup and the RESP3->RESP2 rebuild keep it, and the wrapper ivar stays for compatibility.
+    # #dup and the RESP3->RESP2 rebuild keep it.
     @inherit_socket = @options[:inherit_socket]
     # HIMPORT fieldsets are server session state that dies with the physical connection; the
     # registry remembers each prepared schema so a lost session can be repaired (see the
@@ -231,9 +231,9 @@ class Redis
   # the client, so the flag survives a protocol downgrade.
   def build_client
     client = initialize_client(@options)
-    # RedisClient::Config now carries :inherit_socket to the transport. The wrapper ivar is kept
-    # for callers that inspect it (and for the RESP3->RESP2 rebuild test), but Sentinel clients
-    # don't implement inherit_socket!, so guard the compatibility call.
+    # RedisClient::Config already carries :inherit_socket to the transport. Keep calling
+    # inherit_socket! so the client ivar stays set for existing callers and tests, but Sentinel
+    # clients don't implement it, so guard the compatibility call.
     client.inherit_socket! if @inherit_socket && client.respond_to?(:inherit_socket!)
     client
   end
