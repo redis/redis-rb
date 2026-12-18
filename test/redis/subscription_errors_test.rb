@@ -8,15 +8,28 @@ require_relative "../support/redis_mock"
 # Standalone on purpose: these checks do not need a running Redis server.
 class TestSubscriptionErrors < Minitest::Test
   def test_pubsub_connection_error_is_a_redis_error
-    commands = { subscribe: ->(*_) { :close } }
+    assert_subscription_connection_error(:subscribe, "news", :message)
+  end
 
-    RedisMock.start(commands) do |port|
+  def test_psubscribe_connection_error_is_a_redis_error
+    assert_subscription_connection_error(:psubscribe, "news*", :pmessage)
+  end
+
+  def test_ssubscribe_connection_error_is_a_redis_error
+    assert_subscription_connection_error(:ssubscribe, "news", :smessage)
+  end
+
+  def test_unsubscribe_server_error_is_a_redis_error
+    RedisMock.start_with_handler(pubsub_handler(unsubscribe_reply: "-ERR unsubscribe rejected")) do |port|
       redis = Redis.new(port: port)
 
-      error = assert_raises(Redis::ConnectionError) do
-        redis.subscribe("news") { |on| on.message {} }
+      error = assert_raises(Redis::CommandError) do
+        redis.subscribe("news") do |on|
+          on.subscribe { redis.unsubscribe("news") }
+          on.message {}
+        end
       end
-      assert_kind_of Redis::BaseError, error
+      assert_match(/unsubscribe rejected/, error.message)
     ensure
       redis&.close
     end
@@ -50,9 +63,23 @@ class TestSubscriptionErrors < Minitest::Test
 
   private
 
+  def assert_subscription_connection_error(method, channel, callback)
+    RedisMock.start(method => ->(*_) { :close }) do |port|
+      redis = Redis.new(port: port)
+
+      error = assert_raises(Redis::ConnectionError) do
+        redis.public_send(method, channel) { |on| on.public_send(callback) {} }
+      end
+      assert_kind_of Redis::BaseError, error
+    ensure
+      redis&.close
+    end
+  end
+
   # Minimal RESP2/RESP3 server: HELLO and CLIENT SETINFO succeed, SUBSCRIBE is
-  # acknowledged, and UNSUBSCRIBE reports a count of zero.
-  def pubsub_handler
+  # acknowledged, and UNSUBSCRIBE either reports a count of zero or returns
+  # the supplied error reply.
+  def pubsub_handler(unsubscribe_reply: nil)
     lambda do |session|
       while (line = session.gets)
         argc = line[1..-3].to_i
@@ -70,8 +97,12 @@ class TestSubscriptionErrors < Minitest::Test
           channel = argv[1]
           session.write("*3\r\n$9\r\nsubscribe\r\n$#{channel.bytesize}\r\n#{channel}\r\n:1\r\n")
         when "unsubscribe"
-          channel = argv[1]
-          session.write("*3\r\n$11\r\nunsubscribe\r\n$#{channel.bytesize}\r\n#{channel}\r\n:0\r\n")
+          if unsubscribe_reply
+            session.write("#{unsubscribe_reply}\r\n")
+          else
+            channel = argv[1]
+            session.write("*3\r\n$11\r\nunsubscribe\r\n$#{channel.bytesize}\r\n#{channel}\r\n:0\r\n")
+          end
         else
           session.write("+OK\r\n")
         end
