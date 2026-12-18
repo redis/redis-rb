@@ -1,3 +1,11 @@
+# Unreleased
+
+## Breaking changes
+
+- Write and checkout timeouts now raise `Redis::TimeoutError` instead of
+  `Redis::ConnectionError`, matching the base timeout error. Code that rescues
+  `Redis::ConnectionError` for these cases must rescue `Redis::TimeoutError`. (#1427)
+
 # 6.1.1
 
 ## Bug fixes
