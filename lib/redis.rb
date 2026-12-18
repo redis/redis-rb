@@ -324,8 +324,8 @@ class Redis
     nil
   end
 
-  # A pipeline or transaction can queue SELECT. Apply the last one only after
-  # the whole batch succeeded, the same point the server applies it.
+  # A pipeline or transaction can queue SELECT. Apply the last successful one
+  # after the whole batch returns, the same point the server applies it.
   def remember_selected_db(connection)
     db = connection&.db
     return if db.nil? || @options.key?(:nodes)

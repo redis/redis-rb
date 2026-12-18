@@ -4,8 +4,6 @@ require "delegate"
 
 class Redis
   class PipelinedConnection
-    attr_accessor :db
-
     def initialize(pipeline, futures = [], client: pipeline, exception: true)
       @pipeline = pipeline
       @client = client
@@ -19,12 +17,22 @@ class Redis
       yield self
     end
 
-    # Remember a SELECT queued in the batch. Redis#pipelined and Redis#multi
-    # copy it to the wrapper after the batch succeeds.
+    # Remember each SELECT queued in the batch. Redis#pipelined and Redis#multi
+    # copy the last successful one to the wrapper after the batch returns.
     def select(db)
       reply = super
-      @db = db
+      (@selects ||= []) << [db, reply]
       reply
+    end
+
+    # Return the last queued database whose SELECT reply succeeded.
+    def db
+      return unless @selects
+
+      @selects.reverse_each do |queued_db, reply|
+        return queued_db if select_succeeded?(reply)
+      end
+      nil
     end
 
     def multi
@@ -44,6 +52,12 @@ class Redis
 
     def synchronize
       yield self
+    end
+
+    def select_succeeded?(reply)
+      !reply.value.is_a?(StandardError)
+    rescue StandardError
+      false
     end
 
     def send_command(command, &block)

@@ -137,6 +137,64 @@ class TestSelectedDb < Minitest::Test
     redis&.close
   end
 
+  def test_selected_db_ignores_failed_select_inside_a_pipeline
+    redis = _new_client(reconnect_attempts: 0)
+
+    assert_raises(Redis::CommandError) do
+      redis.pipelined { |pipeline| pipeline.select(-1) }
+    end
+    assert_equal 15, redis.selected_db,
+                 "a failed SELECT must not change the tracked database"
+
+    results = redis.pipelined(exception: false) { |pipeline| pipeline.select(-1) }
+    assert_kind_of RedisClient::CommandError, results.first
+    assert_equal 15, redis.selected_db,
+                 "a failed SELECT must not change the tracked database"
+    assert_equal 15, redis.dup.selected_db
+
+    results = redis.pipelined(exception: false) do |pipeline|
+      pipeline.select(0)
+      pipeline.select(-1)
+    end
+    assert_kind_of RedisClient::CommandError, results.last
+    assert_equal 0, redis.selected_db,
+                 "the earlier successful SELECT must still be tracked"
+  ensure
+    redis&.close
+  end
+
+  def test_all_typed_subscription_helpers_default_to_selected_db
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(14)
+    manager = redis.keyspace_notifications
+    captured = []
+    manager.define_singleton_method(:subscribe) do |pattern, handler:|
+      raise ArgumentError, "handler expected" unless handler.respond_to?(:call)
+
+      captured << pattern
+    end
+
+    manager.subscribe_keyspace("k") { |_| }
+    manager.subscribe_keyevent("set") { |_| }
+    manager.subscribe_subkeyspace("k") { |_| }
+    manager.subscribe_subkeyevent("hset") { |_| }
+    manager.subscribe_subkeyspaceitem("k", "f") { |_| }
+    manager.subscribe_subkeyspaceevent("hset", "k") { |_| }
+
+    channels = Redis::KeyspaceNotifications::Channels
+    assert_equal [
+      channels.keyspace("k", db: 14),
+      channels.keyevent("set", db: 14),
+      channels.subkeyspace("k", db: 14),
+      channels.subkeyevent("hset", db: 14),
+      channels.subkeyspaceitem("k", "f", db: 14),
+      channels.subkeyspaceevent("hset", "k", db: 14)
+    ], captured
+  ensure
+    manager&.close
+    redis&.close
+  end
+
   def test_typed_subscription_explicit_db_wins_over_selected_db
     redis = _new_client(reconnect_attempts: 0)
     redis.select(0)
