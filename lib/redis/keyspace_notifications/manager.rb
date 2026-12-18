@@ -478,15 +478,10 @@ class Redis
       # db 15 that watched db 0 would silently receive nothing.
       def db_for(db)
         return db unless db.nil?
-        return 0 unless @redis.respond_to?(:_client)
 
         # Read the tracked value, not the connection: on a Sentinel client
         # `connection` starts discovery and can fail before the first command.
-        selected = if @redis.respond_to?(:selected_db)
-                     @redis.selected_db
-                   else
-                     @redis._client.config.db
-                   end
+        selected = @redis.selected_db
         selected.is_a?(Integer) ? selected : 0
       rescue StandardError
         0

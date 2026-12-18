@@ -57,6 +57,8 @@ class TestSelectedDb < Minitest::Test
   def test_typed_subscription_follows_select_after_connect
     redis = _new_client(reconnect_attempts: 0)
     redis.select(0)
+
+    assert_equal 0, redis.connection[:db]
     manager = redis.keyspace_notifications
 
     assert_equal 0, manager.send(:db_for, nil),
@@ -116,6 +118,22 @@ class TestSelectedDb < Minitest::Test
     assert_equal 0, redis.selected_db
     assert_equal 0, redis.dup.selected_db
   ensure
+    redis&.close
+  end
+
+  def test_selected_db_ignores_select_in_an_aborted_transaction
+    redis = _new_client(reconnect_attempts: 0)
+    key = "selected-db:#{object_id}:watch"
+    redis.watch(key)
+    redis.set(key, "changed")
+    result = redis.multi { |transaction| transaction.select(0) }
+
+    assert_nil result
+    assert_equal 15, redis.selected_db,
+                 "an aborted transaction must not change the tracked database"
+    assert_equal 15, redis.dup.selected_db
+  ensure
+    redis&.del(key)
     redis&.close
   end
 

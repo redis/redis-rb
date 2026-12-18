@@ -160,7 +160,8 @@ class Redis
       connection = raw_multi
       yield raw_multi
     end
-    remember_selected_db(connection)
+    # A nil result means WATCH aborted EXEC, so the server did not run the queued SELECT.
+    remember_selected_db(connection) unless results.nil?
     results
   end
 
@@ -196,17 +197,6 @@ class Redis
       id: id,
       location: "#{@client.host}:#{@client.port}"
     }
-  end
-
-  # Change the selected database and remember it for #dup and keyspace
-  # notifications. RedisClient itself always reconnects to the configured db.
-  #
-  # @param [Integer] db zero-based index of the DB to use (0 to 15)
-  # @return [String] `OK`
-  def select(db)
-    reply = super
-    @selected_db = Integer(db)
-    reply
   end
 
   # The database this client's commands currently use. After the transport
@@ -321,8 +311,8 @@ class Redis
     @selected_db = @configured_db
   end
 
-  # A raw call("SELECT", n) changes the connection without going through
-  # #select, so record it on the same path every command uses.
+  # A SELECT changes the database on the connection, including raw
+  # `call("SELECT", n)`. Record it on the same path every command uses.
   def track_database_selection(command)
     return unless command.is_a?(Array) && command.size == 2
 
