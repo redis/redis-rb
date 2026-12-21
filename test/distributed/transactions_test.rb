@@ -188,6 +188,23 @@ class TestDistributedTransactions < Minitest::Test
     assert_equal ["OK"], result
   end
 
+  def test_watch_block_with_timeout_error_unwatches_healthy_node
+    assert_raises(Redis::TimeoutError) do
+      r.watch("{qux}foo") do
+        raise Redis::TimeoutError, "woops"
+      end
+    end
+
+    Redis.new(OPTIONS).set("{qux}foo", 2)
+    result = r.watch("{qux}foo") do
+      r.multi do |transaction|
+        transaction.set("{qux}foo", 3)
+      end
+    end
+
+    assert_equal ["OK"], result
+  end
+
   def test_watch_then_multi_keeps_block_error_when_unwatch_fails
     r.watch("{qux}foo")
     r.node_for("{qux}foo").stubs(:unwatch).raises(Redis::ConnectionError, "unwatch failed")
