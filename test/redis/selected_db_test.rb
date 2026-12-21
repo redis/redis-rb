@@ -502,6 +502,85 @@ class TestSelectedDb < Minitest::Test
     redis&.close
   end
 
+  def test_selected_db_ignores_select_after_a_reply_converter_reconnects
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(0)
+
+    redis.pipelined do |pipeline|
+      pipeline.call("GET", "missing-key") do
+        redis.close
+        redis.ping
+      end
+      pipeline.select(1)
+    end
+
+    assert_equal 15, redis.selected_db,
+                 "the SELECT ran on the old socket, so the replacement connection must stay on DB 15"
+    assert_equal 15, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_raw_transaction_selects_across_pipeline_boundaries
+    redis = _new_client(reconnect_attempts: 0)
+    key = "selected-db:#{object_id}:cross-pipeline"
+
+    redis.call("MULTI")
+    assert_equal(["QUEUED"], redis.pipelined { |pipeline| pipeline.select(14) })
+    assert_equal 15, redis.selected_db, "a queued SELECT must wait for EXEC"
+    assert_equal ["OK"], redis.call("EXEC")
+    assert_equal 14, redis.selected_db
+    assert_equal 14, redis.dup.selected_db
+
+    redis.pipelined do |pipeline|
+      pipeline.call("MULTI")
+      pipeline.set(key, "value")
+      pipeline.select(0)
+    end
+    assert_equal 14, redis.selected_db, "a SELECT queued in a pipeline must wait for EXEC"
+    assert_equal ["OK", "OK"], redis.call("EXEC")
+    assert_equal 0, redis.selected_db,
+                 "EXEC outside the pipeline must settle the queued SELECT"
+    assert_equal 0, redis.dup.selected_db
+
+    redis.call("MULTI")
+    redis.set(key, "second")
+    redis.pipelined do |pipeline|
+      pipeline.get(key)
+      pipeline.select(14)
+    end
+    assert_equal ["OK", "second", "OK"], redis.call("EXEC")
+    assert_equal 14, redis.selected_db,
+                 "positions must count commands queued before the pipeline"
+    assert_equal 14, redis.dup.selected_db
+
+    redis.call("MULTI")
+    assert_equal(["QUEUED"], redis.pipelined { |pipeline| pipeline.select(0) })
+    assert_equal "OK", redis.call("DISCARD")
+    assert_equal 14, redis.selected_db,
+                 "a discarded raw transaction must leave the tracked database unchanged"
+
+    redis.call("MULTI")
+    assert_equal(["QUEUED"], redis.pipelined { |pipeline| pipeline.select(15) })
+    assert_equal([["OK"]], redis.pipelined { |pipeline| pipeline.call("EXEC") })
+    assert_equal 15, redis.selected_db,
+                 "EXEC in a later pipeline must settle a previously queued SELECT"
+
+    redis.call("MULTI")
+    assert_equal(["QUEUED"], redis.pipelined { |pipeline| pipeline.select(0) })
+    results = redis.pipelined do |pipeline|
+      pipeline.call("EXEC")
+      pipeline.select(14)
+    end
+    assert_equal [["OK"], "OK"], results
+    assert_equal 14, redis.selected_db,
+                 "a pipeline command after EXEC must win over the transaction SELECT"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.del(key)
+    redis&.close
+  end
+
   def test_selected_db_keeps_reentrant_reply_converter_selections
     redis = _new_client(reconnect_attempts: 0)
 

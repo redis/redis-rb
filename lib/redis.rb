@@ -153,7 +153,9 @@ class Redis
             raw_pipeline,
             client: client,
             exception: exception,
-            connection_proc: -> { physical_connection(client) }
+            connection_proc: -> { physical_connection(client) },
+            raw_transaction_reader: -> { @raw_transaction },
+            raw_transaction_writer: ->(transaction) { @raw_transaction = transaction }
           )
           yield connection
           generation_before = @selected_db_generation
