@@ -342,7 +342,11 @@ class Redis
     # other public path, callers must see a Redis:: error so `rescue Redis::BaseError` works.
     raise if Client.resp3_unsupported?(error)
 
-    Client.translate_error!(error)
+    if defined?(Redis::Cluster::Client) && @client.is_a?(Redis::Cluster::Client)
+      Redis::Cluster::Client.translate_error!(error)
+    else
+      Client.translate_error!(error)
+    end
   end
 end
 
