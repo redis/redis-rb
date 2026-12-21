@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "redis"
+require_relative "../support/redis_mock"
 
 # Regression tests for timeout class translation (issue #1427).
 # Standalone on purpose: these checks do not need a running Redis server.
@@ -21,6 +22,21 @@ class TestTimeoutErrorMapping < Minitest::Test
       end
 
       assert_equal message, raised.message
+    end
+  end
+
+  def test_write_timeout_inside_watch_is_not_masked_by_unwatch_failure
+    RedisMock.start(unwatch: ->(*_) { nil }) do |port|
+      redis = Redis.new(port: port)
+
+      error = assert_raises(Redis::TimeoutError) do
+        redis.watch("key") do
+          raise Redis::TimeoutError, "write timeout"
+        end
+      end
+      assert_equal "write timeout", error.message
+    ensure
+      redis&.close
     end
   end
 end

@@ -1,3 +1,12 @@
+# Unreleased
+
+## Breaking changes
+
+- Write and checkout timeouts now raise `Redis::TimeoutError` instead of
+  `Redis::ConnectionError`, matching the standalone client (see the main
+  [CHANGELOG](../CHANGELOG.md)). Code that rescues `Redis::ConnectionError` for these cases
+  must rescue `Redis::TimeoutError`. (#1427)
+
 # 6.1.1
 
 No cluster-specific changes. The pub/sub fix in the `redis` gem applies to `Redis::Cluster` too

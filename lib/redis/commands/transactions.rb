@@ -36,7 +36,8 @@ class Redis
       # Using a block is optional, but is necessary for thread-safety.
       #
       # An `#unwatch` is automatically issued if an exception is raised within the
-      # block that is a subclass of StandardError and is not a ConnectionError.
+      # block that is a subclass of StandardError and is not a ConnectionError or
+      # TimeoutError.
       #
       # @example With a block
       #   redis.watch("key") do
@@ -68,7 +69,7 @@ class Redis
           if block_given?
             begin
               yield(self)
-            rescue ConnectionError
+            rescue ConnectionError, TimeoutError
               raise
             rescue StandardError
               unwatch
