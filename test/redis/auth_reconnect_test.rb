@@ -190,4 +190,120 @@ class TestAuthReconnect < Minitest::Test
       admin&.close
     end
   end
+
+  def test_auth_replaces_url_credentials_on_reconnect_and_dup
+    target_version "6.0.0" do
+      admin = _new_client
+      old_username = "auth-url-old-#{object_id}"
+      new_username = "auth-url-new-#{object_id}"
+      admin.acl("SETUSER", old_username, "reset", "on", ">old-password", "~*", "+@all")
+      admin.acl("SETUSER", new_username, "reset", "on", ">new-password", "~*", "+@all")
+
+      url = "redis://#{old_username}:old-password@127.0.0.1:#{PORT}/#{DB}"
+      redis = Redis.new(url: url, reconnect_attempts: 0, protocol: PROTOCOL)
+      assert_equal "PONG", redis.ping
+      assert_equal "OK", redis.auth(new_username, "new-password")
+
+      admin.acl("DELUSER", old_username)
+      redis._client.close
+      assert_equal "PONG", redis.ping
+
+      duplicate = redis.dup
+      assert_equal "PONG", duplicate.ping
+    ensure
+      duplicate&.close
+      redis&.close
+      admin&.acl("DELUSER", old_username, new_username)
+      admin&.close
+    end
+  end
+
+  def test_password_only_auth_clears_url_username
+    target_version "6.0.0" do
+      admin = _new_client
+      old_username = "auth-url-default-#{object_id}"
+      admin.acl("SETUSER", old_username, "reset", "on", ">old-password", "~*", "+@all")
+      admin.acl("SETUSER", "default", ">default-password")
+      begin
+        url = "redis://#{old_username}:old-password@127.0.0.1:#{PORT}/#{DB}"
+        redis = Redis.new(url: url, reconnect_attempts: 0, protocol: PROTOCOL)
+        assert_equal "PONG", redis.ping
+        assert_equal "OK", redis.auth("default-password")
+
+        admin.acl("DELUSER", old_username)
+        assert_equal "PONG", redis.dup.ping
+        redis._client.close
+        assert_equal "PONG", redis.ping
+      ensure
+        admin.acl("SETUSER", "default", "nopass")
+      end
+    ensure
+      redis&.close
+      admin&.acl("DELUSER", old_username)
+      admin&.close
+    end
+  end
+
+  def test_sentinel_auth_updates_master_credentials_and_selected_db
+    target_version "6.0.0" do
+      master_auth = []
+      master_selects = []
+      sentinel_auth = []
+      master = {
+        auth: ->(*args) { master_auth << args; "+OK" },
+        select: ->(db) { master_selects << db; "+OK" },
+        role: ->(*_) { ["master"] },
+      }
+      sentinel = lambda do |master_port|
+        {
+          auth: ->(*args) { sentinel_auth << args; "+OK" },
+          sentinel: lambda do |command, *_args|
+            case command
+            when "get-master-addr-by-name" then ["127.0.0.1", master_port.to_s]
+            when "sentinels" then []
+            else raise "Unexpected command #{command}"
+            end
+          end,
+        }
+      end
+
+      RedisMock.start(master) do |master_port|
+        RedisMock.start(sentinel.call(master_port)) do |sentinel_port|
+          url = "redis://olduser:oldpass@master1/#{DB}"
+          redis = Redis.new(
+            url: url,
+            sentinels: [{ host: "127.0.0.1", port: sentinel_port }],
+            role: :master,
+            sentinel_username: "suser",
+            sentinel_password: "spass",
+            reconnect_attempts: 0,
+            protocol: PROTOCOL,
+          )
+          assert redis.ping
+          assert_equal [["olduser", "oldpass"]], master_auth
+          assert_equal "OK", redis.select(14)
+          assert_equal "OK", redis.auth("newuser", "newpassword")
+
+          master_auth.clear
+          master_selects.clear
+          redis._client.close
+          assert redis.ping
+          assert_equal [["newuser", "newpassword"]], master_auth
+          assert_equal ["14"], master_selects
+
+          master_auth.clear
+          master_selects.clear
+          redis._client.config.reset
+          redis._client.close
+          assert redis.ping
+          assert_equal [["newuser", "newpassword"]], master_auth
+          assert_equal ["14"], master_selects
+          refute_empty sentinel_auth
+          assert sentinel_auth.all? { |args| args == ["suser", "spass"] }
+        ensure
+          redis&.close
+        end
+      end
+    end
+  end
 end

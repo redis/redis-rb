@@ -38,7 +38,9 @@ class Redis
 
       # Update credentials on an existing config without replacing the client,
       # so the live socket keeps its selected database, WATCH, and transaction
-      # state. Returns false for configs this does not support (cluster).
+      # state. redis-client 0.32.0 has no setters for these config fields, so this
+      # is one of the deliberate couplings to its internals. Returns false for
+      # configs this does not support (cluster).
       def update_config_auth!(config, username, password, db = nil)
         return false unless config.instance_variable_defined?(:@username) &&
           config.instance_variable_defined?(:@password)

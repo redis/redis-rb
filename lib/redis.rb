@@ -269,11 +269,8 @@ class Redis
   end
 
   def initial_database
-    return 0 if @options.key?(:nodes)
-
     config = @client.config if @client.respond_to?(:config)
-    db = config.respond_to?(:db) ? config.db : @client.db
-    Integer(db)
+    Integer(config.respond_to?(:db) ? config.db : 0)
   rescue ArgumentError, TypeError
     0
   end
@@ -306,6 +303,12 @@ class Redis
 
     username, password = command.size == 3 ? [command[1], command[2]] : [nil, command[1]]
     username = username&.to_s
+    config = @client.config if @client.respond_to?(:config)
+    if username.nil? && config.respond_to?(:username) && config.username != "default"
+      # A password-only AUTH logs in as the default user. Make that explicit so
+      # rebuilding from URL options cannot restore the URL's old username.
+      username = "default"
+    end
     password = password.to_s
     db = @options.key?(:nodes) ? nil : @selected_db
     @options = @options.merge(username: username, password: password)
@@ -313,6 +316,7 @@ class Redis
     @remembered_auth = Client.update_config_auth!(@client.config, username, password, db)
     return if @remembered_auth
 
+    # Configs without mutable auth fields, such as cluster, keep the rebuild path.
     @client.close
     @client = build_client
   end
