@@ -1472,12 +1472,10 @@ class Redis
           node.watch(*keys, &block)
         rescue StandardError => error
           # The block can end the first watch with #multi and then watch a key on another node.
-          # Redis#watch skips UNWATCH on a ConnectionError or TimeoutError, which may come from
-          # another client.
+          # Redis#watch skips UNWATCH on a connection error, which may come from another client.
           current = @watch_key
           @watch_key = @released_watch_key = nil
-          connection_error = error.is_a?(ConnectionError) || error.is_a?(TimeoutError)
-          unwatch_after_error(current) if current && (current != watch_key || connection_error)
+          unwatch_after_error(current) if current && (current != watch_key || error.is_a?(ConnectionError))
           raise
         end
       end

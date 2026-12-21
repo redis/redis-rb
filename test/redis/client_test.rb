@@ -47,6 +47,24 @@ class TestClient < Minitest::Test
     refute mapping.key?(error)
   end
 
+  def test_timeout_errors_map_to_redis_timeout_with_message
+    timeout_classes = [
+      RedisClient::TimeoutError,
+      RedisClient::ReadTimeoutError,
+      RedisClient::WriteTimeoutError,
+      RedisClient::CheckoutTimeoutError,
+    ]
+
+    timeout_classes.each do |klass|
+      message = "timeout from #{klass}"
+      raised = assert_raises(Redis::TimeoutError) do
+        Redis::Client.translate_error!(klass.new(message))
+      end
+
+      assert_equal message, raised.message
+    end
+  end
+
   def test_mixed_encoding
     r.call("MSET", "fée", "\x00\xFF".b, "じ案".encode(Encoding::SHIFT_JIS), "\t".encode(Encoding::ASCII))
     assert_equal "\x00\xFF".b, r.call("GET", "fée")
