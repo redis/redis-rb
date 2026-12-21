@@ -185,6 +185,16 @@ class TestPipeliningCommands < Minitest::Test
     end
   end
 
+  def test_pipeline_raises_exception_returned_by_reply_converter
+    error = assert_raises(RuntimeError) do
+      r.pipelined do |p|
+        p.call("PING") { RuntimeError.new("decode failed") }
+      end
+    end
+
+    assert_equal "decode failed", error.message
+  end
+
   def test_futures_raise_when_command_errors_and_needs_transformation
     assert_raises(Redis::CommandError) do
       r.pipelined do |p|

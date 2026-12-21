@@ -70,6 +70,16 @@ class TestTransactions < Minitest::Test
     r.del(first_key, second_key)
   end
 
+  def test_multi_raises_exception_returned_by_reply_converter
+    error = assert_raises(RuntimeError) do
+      r.multi do |m|
+        m.call("PING") { RuntimeError.new("decode failed") }
+      end
+    end
+
+    assert_equal "decode failed", error.message
+  end
+
   def test_multi_preserves_first_reply_converter_error
     key = "nonint-first-error"
     r.set(key, "not-an-integer")

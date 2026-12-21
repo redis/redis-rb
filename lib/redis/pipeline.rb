@@ -301,6 +301,7 @@ class Redis
       else
         begin
           future._set(result)
+          future.value
         rescue StandardError => conversion_error
           record_error(conversion_error, force: true)
           result
