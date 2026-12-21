@@ -64,4 +64,25 @@ class TestClusterReplyBlock < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_multi_raises_cluster_transaction_converter_errors
+    redis = Redis::Cluster.new(
+      nodes: [{ host: "127.0.0.1", port: 1 }],
+      reconnect_attempts: 0,
+      timeout: 0.1,
+      connect_timeout: 0.1
+    )
+    redis.instance_variable_set(:@client, FakeClient.new)
+
+    error = assert_raises(RuntimeError) do
+      redis.multi do |transaction|
+        transaction.call("GET", "key") { raise "decode failed" }
+      end
+    end
+
+    assert_equal "decode failed", error.message,
+                 "cluster transactions must re-raise deferred converter errors"
+  ensure
+    redis&.close
+  end
 end

@@ -441,7 +441,7 @@ class Redis
 
   def multi_through_client
     connection = nil
-    synchronize do |client|
+    result = synchronize do |client|
       client.multi do |raw_transaction|
         connection = MultiConnection.new(
           raw_transaction,
@@ -451,6 +451,9 @@ class Redis
         yield connection
       end
     end
+    raise connection.error if connection&.error
+
+    result
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)
   end
