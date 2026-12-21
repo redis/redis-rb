@@ -617,4 +617,95 @@ class TestSelectedDb < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_selected_db_keeps_synthesized_exec_selections_in_command_order
+    redis = _new_client(reconnect_attempts: 0)
+
+    redis.pipelined do |pipeline|
+      pipeline.call("MULTI")
+      pipeline.select(1)
+      pipeline.call("EXEC")
+      pipeline.call("MULTI")
+      pipeline.select(2)
+      pipeline.call("EXEC")
+      pipeline.select(3)
+      pipeline.call("MULTI")
+      pipeline.select(4)
+      pipeline.call("EXEC")
+    end
+
+    assert_equal 4, redis.selected_db,
+                 "the last raw transaction SELECT must win over an earlier standalone SELECT"
+    assert_equal 4, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_settles_nested_selection_but_skips_converters_after_an_outer_error
+    redis = _new_client(reconnect_attempts: 0)
+    side_effects = []
+
+    assert_raises(Redis::CommandError) do
+      redis.pipelined do |pipeline|
+        pipeline.call("DOESNOTEXIST")
+        pipeline.multi do |transaction|
+          transaction.call("SELECT", 14) { side_effects << :select }
+          transaction.call("PING") { side_effects << :ping }
+        end
+      end
+    end
+
+    assert_empty side_effects,
+                 "a deferred pipeline error must skip later reply converters"
+    assert_equal 14, redis.selected_db,
+                 "a nested SELECT must still be settled before the pipeline raises"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_reset_in_a_pipeline_clears_a_raw_transaction
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(0)
+
+    redis.call("MULTI")
+    assert_equal(["QUEUED"], redis.pipelined { |pipeline| pipeline.select(14) })
+    assert_equal(["RESET"], redis.pipelined { |pipeline| pipeline.reset })
+    assert_equal 0, redis.selected_db
+    assert_equal 0, redis.dup.selected_db
+
+    assert_raises(Redis::CommandError) do
+      redis.call("EXEC")
+    end
+
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.select(14)
+    assert_equal ["OK"], redis.call("EXEC")
+    assert_equal 14, redis.selected_db,
+                 "a new raw transaction must work after RESET cleared the previous one"
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_ignores_raw_transaction_select_when_a_converter_reconnects
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(0)
+    key = "selected-db:#{object_id}:raw-reconnect"
+
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.select(14)
+    redis.pipelined do |pipeline|
+      pipeline.call("GET", key) do
+        redis._client.close
+        redis.ping
+      end
+      pipeline.call("EXEC")
+    end
+
+    assert_equal 15, redis.selected_db,
+                 "the raw transaction ran on the old socket, so the replacement must stay on DB 15"
+    assert_equal 15, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
 end

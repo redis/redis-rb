@@ -4,7 +4,7 @@ require "delegate"
 
 class Redis
   class PipelinedConnection
-    Selection = Struct.new(:kind, :value, :index, :result, :settled, :connection) do
+    Selection = Struct.new(:kind, :value, :index, :result, :settled, :connection, :order) do
       def settle(reply)
         return if settled
 
@@ -27,7 +27,7 @@ class Redis
     end
 
     def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil,
-                   connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil)
+                   connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil, order_state: nil)
       @pipeline = pipeline
       @client = client
       @futures = futures
@@ -37,6 +37,7 @@ class Redis
       @connection_proc = connection_proc
       @raw_transaction_reader = raw_transaction_reader
       @raw_transaction_writer = raw_transaction_writer
+      @order_state = order_state || { next: 0 }
       @executing_connection = nil
       @executing_connection_resolved = false
       @command_index = 0
@@ -52,12 +53,10 @@ class Redis
       yield self
     end
 
-    # Return the last queued database selection whose SELECT or RESET reply succeeded.
+    # Return the last queued database selection whose SELECT or RESET reply succeeded,
+    # ordered by the command's queue position across parent and nested connections.
     def db_selection
-      @selections.reverse_each do |selection|
-        return selection if selection.succeeded?
-      end
-      nil
+      @selections.select(&:succeeded?).max_by(&:order)
     end
 
     def db
@@ -82,7 +81,8 @@ class Redis
         exception: @exception,
         selections: transaction_selections,
         error_state: @error_state,
-        connection_proc: @connection_proc
+        connection_proc: @connection_proc,
+        order_state: @order_state
       )
       send_command([:multi], internal: true)
       size = @futures.size
@@ -94,7 +94,12 @@ class Redis
       @pipeline.call_v([:exec]) do |result|
         begin
           selection_connection = executing_connection
-          returned = multi_future._set(result, selection_connection)
+          if error
+            multi_future.settle_selections(result, selection_connection)
+            returned = result
+          else
+            returned = multi_future._set(result, selection_connection)
+          end
         rescue StandardError => conversion_error
           record_error(conversion_error, force: true)
           returned = result
@@ -115,10 +120,10 @@ class Redis
 
     def send_command(command, internal: false, &block)
       future = Future.new(command, block, @exception)
-      selection = track_selection(command, next_command_index)
-      selection_position = @selections.size
+      order = next_order
+      selection = track_selection(command, next_command_index, order)
       @pipeline.call_v(command) do |result|
-        handle_reply(result, future, selection, command, internal, selection_position)
+        handle_reply(result, future, selection, command, internal, order)
       end
       @futures << future
       future
@@ -126,10 +131,10 @@ class Redis
 
     def send_blocking_command(command, timeout, &block)
       future = Future.new(command, block, @exception)
-      selection = track_selection(command, next_command_index)
-      selection_position = @selections.size
+      order = next_order
+      selection = track_selection(command, next_command_index, order)
       @pipeline.blocking_call_v(timeout, command) do |result|
-        handle_reply(result, future, selection, command, false, selection_position)
+        handle_reply(result, future, selection, command, false, order)
       end
       @futures << future
       future
@@ -141,14 +146,20 @@ class Redis
       index
     end
 
-    def track_selection(command, index)
+    def next_order
+      order = @order_state[:next]
+      @order_state[:next] += 1
+      order
+    end
+
+    def track_selection(command, index, order)
       return unless command.is_a?(Array)
 
       name = command.first.to_s
       selection = if command.size == 2 && name.casecmp?("select")
-        Selection.new(:select, command[1], index, nil, false)
+        Selection.new(:select, command[1], index, nil, false, nil, order)
       elsif command.size == 1 && name.casecmp?("reset")
-        Selection.new(:reset, 0, index, nil, false)
+        Selection.new(:reset, 0, index, nil, false, nil, order)
       end
       return unless selection
 
@@ -156,10 +167,10 @@ class Redis
       selection
     end
 
-    def handle_reply(result, future, selection, command = nil, internal = false, selection_position = nil)
+    def handle_reply(result, future, selection, command = nil, internal = false, order = nil)
       connection = executing_connection
       unless internal
-        selection = handle_raw_transaction(command, result, selection, connection, selection_position)
+        selection = handle_raw_transaction(command, result, selection, connection, order)
       end
       settle_selection(selection, result, connection)
       if error
@@ -181,7 +192,7 @@ class Redis
     # Raw MULTI/EXEC commands queue replies without going through #multi. The
     # transaction state lives on the Redis client so commands can span pipeline
     # boundaries, and only the last successful SELECT/RESET at EXEC applies.
-    def handle_raw_transaction(command, result, selection, connection, selection_position)
+    def handle_raw_transaction(command, result, selection, connection, order)
       return selection unless command.is_a?(Array)
 
       name = command.first.to_s
@@ -198,9 +209,8 @@ class Redis
           winner = last_successful_raw_selection(transaction, result)
           if winner
             position, kind, value = winner
-            raw_selection = Selection.new(kind, value, nil, nil, false)
-            insertion = selection_position || @selections.size
-            @selections.insert([insertion, @selections.size].min, raw_selection)
+            raw_selection = Selection.new(kind, value, nil, nil, false, nil, order)
+            @selections << raw_selection
             settle_selection(raw_selection, result[position], connection)
           end
         end
@@ -280,11 +290,11 @@ class Redis
     private
 
     # Replies inside MULTI are "QUEUED"; only the EXEC reply settles them.
-    def handle_reply(result, future, _selection, command = nil, internal = false, selection_position = nil)
-      super(result, future, nil, command, internal, selection_position)
+    def handle_reply(result, future, _selection, command = nil, internal = false, order = nil)
+      super(result, future, nil, command, internal, order)
     end
 
-    def handle_raw_transaction(_command, _result, selection, _connection = nil, _selection_position = nil)
+    def handle_raw_transaction(_command, _result, selection, _connection = nil, _order = nil)
       selection
     end
 
@@ -387,9 +397,7 @@ class Redis
       end
     end
 
-    private
-
-    def settle_selections(replies, selection_connection)
+    def settle_selections(replies, selection_connection = nil)
       @selections.each do |selection|
         next if selection.settled
 
