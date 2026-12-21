@@ -93,6 +93,8 @@ class Redis
     @client = build_client
     @selected_db = initial_database
     @remembered_auth = false
+    @queued_transaction_commands = nil
+    @queued_transaction_count = 0
   end
 
   # Run code without the client reconnecting
@@ -129,8 +131,19 @@ class Redis
 
   def pipelined(exception: true)
     synchronize do |client|
-      client.pipelined(exception: exception) do |raw_pipeline|
-        yield PipelinedConnection.new(raw_pipeline, client: client, exception: exception)
+      connection = nil
+      begin
+        client.pipelined(exception: exception) do |raw_pipeline|
+          connection = PipelinedConnection.new(
+            raw_pipeline,
+            client: client,
+            exception: exception,
+            tracker: ->(command, reply) { track_command(command, reply) }
+          )
+          yield connection
+        end
+      ensure
+        connection&.apply_tracked_state
       end
     end
   rescue ::RedisClient::Error => error
@@ -260,8 +273,7 @@ class Redis
   def send_command(command, &block)
     synchronize do |client|
       reply = client.call_v(command, &block)
-      track_database_selection(command)
-      remember_auth(command)
+      track_command(command, reply)
       reply
     end
   rescue ::RedisClient::Error => error
@@ -273,6 +285,52 @@ class Redis
     Integer(config.respond_to?(:db) ? config.db : 0)
   rescue ArgumentError, TypeError
     0
+  end
+
+  def track_command(command, reply)
+    track_raw_transaction(command, reply)
+    return unless reply == "OK"
+
+    track_database_selection(command)
+    remember_auth(command)
+  end
+
+  def track_raw_transaction(command, reply)
+    case command_name(command)
+    when "multi"
+      if reply == "OK"
+        @queued_transaction_commands = []
+        @queued_transaction_count = 0
+      end
+    when "discard"
+      @queued_transaction_commands = nil
+    when "exec"
+      if reply.is_a?(Array) && @queued_transaction_commands
+        @queued_transaction_commands.each do |index, queued_command|
+          track_command(queued_command, reply[index]) if reply[index] == "OK"
+        end
+      end
+      @queued_transaction_commands = nil
+    else
+      if reply == "QUEUED" && @queued_transaction_commands
+        if state_command?(command)
+          @queued_transaction_commands << [@queued_transaction_count, command]
+        end
+        @queued_transaction_count += 1
+      end
+    end
+  end
+
+  def command_name(command)
+    return unless command.is_a?(Array)
+
+    name = command[0]
+    name.to_s.downcase if name.is_a?(Symbol) || name.is_a?(String)
+  end
+
+  def state_command?(command)
+    name = command_name(command)
+    name == "auth" || name == "select"
   end
 
   def track_database_selection(command)

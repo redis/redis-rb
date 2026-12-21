@@ -6,11 +6,12 @@ class Redis
   class PipelinedConnection
     attr_accessor :db
 
-    def initialize(pipeline, futures = [], client: pipeline, exception: true)
+    def initialize(pipeline, futures = [], client: pipeline, exception: true, tracker: nil)
       @pipeline = pipeline
       @client = client
       @futures = futures
       @exception = exception
+      @tracker = tracker
     end
 
     include Commands
@@ -20,7 +21,9 @@ class Redis
     end
 
     def multi
-      transaction = MultiConnection.new(@pipeline, @futures, client: @client, exception: @exception)
+      transaction = MultiConnection.new(
+        @pipeline, @futures, client: @client, exception: @exception, tracker: @tracker
+      )
       send_command([:multi])
       size = @futures.size
       yield transaction
@@ -30,6 +33,15 @@ class Redis
       end
       @futures << multi_future
       multi_future
+    end
+
+    def apply_tracked_state
+      return unless @tracker
+
+      @futures.each do |future|
+        result = future._result
+        @tracker.call(future._command, result) if result == "OK"
+      end
     end
 
     private
@@ -103,6 +115,14 @@ class Redis
 
     def _set_unless_error(object)
       _set(object) unless @object.is_a?(::StandardError)
+    end
+
+    def _command
+      @command
+    end
+
+    def _result
+      @object
     end
 
     def value

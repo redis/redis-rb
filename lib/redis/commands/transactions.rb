@@ -22,8 +22,18 @@ class Redis
       # @see #unwatch
       def multi
         synchronize do |client|
-          client.multi do |raw_transaction|
-            yield MultiConnection.new(raw_transaction, client: client)
+          connection = nil
+          begin
+            client.multi do |raw_transaction|
+              connection = MultiConnection.new(
+                raw_transaction,
+                client: client,
+                tracker: ->(command, reply) { track_command(command, reply) }
+              )
+              yield connection
+            end
+          ensure
+            connection&.apply_tracked_state
           end
         end
       rescue ::RedisClient::Error => error

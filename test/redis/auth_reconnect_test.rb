@@ -84,6 +84,219 @@ class TestAuthReconnect < Minitest::Test
     end
   end
 
+  def test_acl_credentials_from_auth_in_pipeline_survive_a_reconnect
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        redis = _new_client(reconnect_attempts: 0)
+        result = redis.pipelined { |pipeline| pipeline.auth(username, password) }
+        assert_equal ["OK"], result
+
+        redis._client.close
+        assert_equal "PONG", redis.ping
+        assert_raises(Redis::PermissionError) { redis.set("auth-reconnect:pipeline", "value") }
+      ensure
+        redis&.close
+      end
+    end
+  end
+
+  def test_acl_credentials_from_auth_in_pipeline_survive_a_fork
+    skip "fork is not supported" unless Process.respond_to?(:fork)
+
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        redis = _new_client
+        result = redis.pipelined { |pipeline| pipeline.auth(username, password) }
+        assert_equal ["OK"], result
+
+        assert_equal "denied", fork_auth_result(redis, "auth-reconnect:pipeline-fork")
+      ensure
+        redis&.close
+      end
+    end
+  end
+
+  def test_acl_credentials_from_auth_in_transaction_survive_a_reconnect
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        redis = _new_client(reconnect_attempts: 0)
+        result = redis.multi { |transaction| transaction.auth(username, password) }
+        assert_equal ["OK"], result
+
+        redis._client.close
+        assert_equal "PONG", redis.ping
+        assert_raises(Redis::PermissionError) { redis.set("auth-reconnect:transaction", "value") }
+      ensure
+        redis&.close
+      end
+    end
+  end
+
+  def test_acl_credentials_from_auth_in_transaction_survive_a_fork
+    skip "fork is not supported" unless Process.respond_to?(:fork)
+
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        redis = _new_client
+        result = redis.multi { |transaction| transaction.auth(username, password) }
+        assert_equal ["OK"], result
+
+        assert_equal "denied", fork_auth_result(redis, "auth-reconnect:transaction-fork")
+      ensure
+        redis&.close
+      end
+    end
+  end
+
+  def test_acl_credentials_from_auth_in_transaction_inside_pipeline_survive_a_reconnect
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        redis = _new_client(reconnect_attempts: 0)
+        redis.pipelined do |pipeline|
+          pipeline.multi { |transaction| transaction.auth(username, password) }
+        end
+
+        redis._client.close
+        assert_equal "PONG", redis.ping
+        assert_raises(Redis::PermissionError) do
+          redis.set("auth-reconnect:pipeline-transaction", "value")
+        end
+      ensure
+        redis&.close
+      end
+    end
+  end
+
+  def test_raw_transaction_auth_survives_a_reconnect
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        redis = _new_client(reconnect_attempts: 0)
+        assert_equal "OK", redis.call("MULTI")
+        assert_equal "QUEUED", redis.auth(username, password)
+        assert_equal ["OK"], redis.call("EXEC")
+
+        redis._client.close
+        assert_equal "PONG", redis.ping
+        assert_raises(Redis::PermissionError) { redis.set("auth-reconnect:raw-transaction", "value") }
+      ensure
+        redis&.close
+      end
+    end
+  end
+
+  def test_selection_and_auth_in_pipeline_survive_a_reconnect
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:pipeline-selected-db"
+        redis = _new_client(db: 0, reconnect_attempts: 0)
+        result = redis.pipelined do |pipeline|
+          pipeline.select(14)
+          pipeline.auth(username, password)
+        end
+        assert_equal ["OK", "OK"], result
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+        admin.select(14)
+        assert_equal "value", admin.get(key)
+      ensure
+        admin.select(14)
+        admin.del(key)
+        admin.select(0)
+        admin.del(key)
+        redis&.close
+      end
+    end
+  end
+
+  def test_selection_and_auth_in_transaction_survive_a_reconnect
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:transaction-selected-db"
+        redis = _new_client(db: 0, reconnect_attempts: 0)
+        result = redis.multi do |transaction|
+          transaction.select(14)
+          transaction.auth(username, password)
+        end
+        assert_equal ["OK", "OK"], result
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+        admin.select(14)
+        assert_equal "value", admin.get(key)
+      ensure
+        admin.select(14)
+        admin.del(key)
+        admin.select(0)
+        admin.del(key)
+        redis&.close
+      end
+    end
+  end
+
+  def test_aborted_transaction_auth_is_not_remembered
+    target_version "6.0.0" do
+      admin = _new_client
+      with_acl do |username, password|
+        key = "auth-reconnect:aborted-transaction"
+        admin.set(key, "initial")
+        redis = _new_client(reconnect_attempts: 0)
+        redis.watch(key) do
+          admin.set(key, "modified")
+          result = redis.multi { |transaction| transaction.auth(username, password) }
+          assert_nil result
+        end
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "default-user")
+      ensure
+        admin&.del(key) if key
+        admin&.close
+        redis&.close
+      end
+    end
+  end
+
+  def test_failed_auth_in_pipeline_is_not_remembered
+    target_version "6.0.0" do
+      admin = _new_client
+      with_acl do |username, _password|
+        key = "auth-reconnect:failed-pipeline"
+        redis = _new_client(reconnect_attempts: 0)
+        assert_raises(Redis::CannotConnectError) do
+          redis.pipelined { |pipeline| pipeline.auth(username, "wrong-password") }
+        end
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+      ensure
+        admin&.del(key) if key
+        admin&.close
+        redis&.close
+      end
+    end
+  end
+
+  def test_discarded_auth_in_raw_transaction_is_not_remembered
+    target_version "6.0.0" do
+      admin = _new_client
+      with_acl do |username, _password|
+        key = "auth-reconnect:raw-discard"
+        redis = _new_client(reconnect_attempts: 0)
+        assert_equal "OK", redis.call("MULTI")
+        assert_equal "QUEUED", redis.auth(username, "wrong-password")
+        assert_equal "OK", redis.call("DISCARD")
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+      ensure
+        admin&.del(key) if key
+        admin&.close
+        redis&.close
+      end
+    end
+  end
+
   def test_unconfigured_selection_survives_auth_and_reconnect
     target_version "6.0.0" do
       with_auth_user do |admin, username, password|
@@ -299,11 +512,40 @@ class TestAuthReconnect < Minitest::Test
           assert_equal [["newuser", "newpassword"]], master_auth
           assert_equal ["14"], master_selects
           refute_empty sentinel_auth
-          assert sentinel_auth.all? { |args| args == ["suser", "spass"] }
+          assert(sentinel_auth.all? { |args| args == ["suser", "spass"] })
         ensure
           redis&.close
         end
       end
     end
+  end
+
+  private
+
+  def fork_auth_result(redis, key)
+    read, write = IO.pipe
+    pid = fork do
+      read.close
+      begin
+        result = begin
+          redis.set(key, "value")
+          "allowed"
+        rescue Redis::PermissionError
+          "denied"
+        rescue StandardError => error
+          "error: #{error.class}: #{error.message}"
+        end
+        write.write(result)
+      ensure
+        write.close
+        redis.close
+      end
+      exit! 0
+    end
+    write.close
+    result = read.read
+    read.close
+    Process.wait(pid)
+    result
   end
 end
