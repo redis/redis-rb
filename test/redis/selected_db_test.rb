@@ -741,4 +741,48 @@ class TestSelectedDb < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_dup_honors_database_in_url_override
+    redis = Redis.new(url: "redis://localhost:#{PORT}/0", driver: ENV["DRIVER"], protocol: PROTOCOL, timeout: TIMEOUT)
+    duplicate = redis.dup(url: "redis://localhost:#{PORT}/2")
+
+    assert_equal 2, duplicate.selected_db
+  ensure
+    duplicate&.close
+    redis&.close
+  end
+
+  def test_selected_db_is_visible_to_pipeline_reply_converters
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(0)
+    converter_db = nil
+
+    redis.pipelined do |pipeline|
+      pipeline.call("SELECT", 1) { converter_db = redis.dup.selected_db }
+    end
+
+    assert_equal 1, converter_db,
+                 "a reply converter must see the database selected by the completed batch"
+    assert_equal 1, redis.selected_db
+    assert_equal 1, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_immediate_reset_inside_a_transaction_batch
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(14)
+
+    assert_raises(Redis::CommandError) do
+      redis.pipelined do |pipeline|
+        pipeline.multi { |transaction| transaction.reset }
+      end
+    end
+
+    assert_equal 0, redis.selected_db,
+                 "RESET executes immediately inside MULTI and must be tracked"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
 end

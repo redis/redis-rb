@@ -99,7 +99,9 @@ class Redis
         connection_proc: @connection_proc,
         order_state: @order_state,
         defer_replies: @defer_replies,
-        deferred_replies: @deferred_replies
+        deferred_replies: @deferred_replies,
+        raw_transaction_reader: @raw_transaction_reader,
+        raw_transaction_writer: @raw_transaction_writer
       )
       send_command([:multi], internal: true)
       size = @futures.size
@@ -347,9 +349,16 @@ class Redis
 
     private
 
-    # Replies inside MULTI are "QUEUED"; only the EXEC reply settles them.
-    def prepare_reply(_result, _selection, _command, _internal, _order)
-      nil
+    # Replies inside MULTI are usually "QUEUED"; only EXEC settles those.
+    # RESET and commands after an early abort can reply immediately.
+    def prepare_reply(result, selection, _command, _internal, _order)
+      return if result == "QUEUED" || !selection
+
+      expected = selection.kind == :reset ? "RESET" : "OK"
+      return unless result == expected
+
+      store_raw_transaction(nil) if selection.kind == :reset
+      settle_selection(selection, result, executing_connection)
     end
 
     # Blocking commands inside transaction behave like non-blocking.

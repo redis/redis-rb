@@ -161,6 +161,10 @@ class Redis
           yield connection
           generation_before = @selected_db_generation
         end
+        # Apply the completed batch selection before reply converters run, so
+        # reentrant duplication and notifications see the socket's database.
+        reset_selected_db_if_reconnected(client)
+        remember_selected_db(connection, client, generation_before)
         connection ? connection.finish_replies : raw_result
       ensure
         reset_selected_db_if_reconnected(client)
@@ -239,8 +243,11 @@ class Redis
                              **option_overrides)
     # A cluster config has no database option; adding one makes its constructor
     # reject the duplicate. Standalone clients need the duplicated client to keep
-    # the active selection instead of the startup one.
-    options[:db] = selected_db unless @options.key?(:nodes) || option_overrides.key?(:db)
+    # the active selection instead of the startup one, unless the overrides pick
+    # the database directly or through a replacement URL.
+    unless @options.key?(:nodes) || option_overrides.key?(:db) || option_overrides.key?(:url)
+      options[:db] = selected_db
+    end
     self.class.new(options)
   end
 
