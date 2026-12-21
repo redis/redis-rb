@@ -62,9 +62,6 @@ class TestInternals < Minitest::Test
   end
 
   def test_inherit_socket_is_preserved_after_resp2_fallback
-    # The fallback rebuilds @client; inherit_socket lives outside @options (it's applied via
-    # inherit_socket!), so the rebuild must re-apply it or fork safety is silently lost after a
-    # downgrade.
     commands = {
       hello: ->(*_) { "-ERR unknown command 'HELLO'" },
       ping: ->(*_) { "+PONG" },
@@ -74,11 +71,22 @@ class TestInternals < Minitest::Test
 
       assert_equal "PONG", redis.ping
       assert_equal 2, redis._client.protocol
-      assert redis._client.instance_variable_get(:@inherit_socket),
-             "inherit_socket should be re-applied after the RESP3->RESP2 fallback rebuilds @client"
+      assert_equal true, redis._client.config.inherit_socket
     ensure
       redis&.close
     end
+  end
+
+  def test_inherit_socket_reaches_the_transport_config
+    redis = Redis.new(port: 1, inherit_socket: true)
+    assert_equal true, redis._client.config.inherit_socket
+    assert_equal true, redis.dup._client.config.inherit_socket
+    refute Redis.new(port: 1)._client.config.inherit_socket
+
+    sentinel = Redis.new(name: "mymaster", sentinels: [{ host: "127.0.0.1", port: 1 }],
+                         inherit_socket: true)
+    assert_equal true, sentinel._client.config.inherit_socket
+    assert_equal true, sentinel.dup._client.config.inherit_socket
   end
 
   def test_subscribe_falls_back_to_resp2_when_hello_is_unsupported

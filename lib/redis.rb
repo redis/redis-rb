@@ -80,9 +80,7 @@ class Redis
     if ENV["REDIS_URL"] && SERVER_URL_OPTIONS.none? { |o| @options.key?(o) }
       @options[:url] = ENV["REDIS_URL"]
     end
-    # Kept as state, not just a local: the RESP3->RESP2 fallback rebuilds @client and must re-apply
-    # socket inheritance, otherwise fork safety would be silently lost after a downgrade.
-    @inherit_socket = @options.delete(:inherit_socket)
+    # Keep :inherit_socket in @options so RedisClient::Config passes it to the transport.
     # HIMPORT fieldsets are server session state that dies with the physical connection; the
     # registry remembers each prepared schema so a lost session can be repaired (see the
     # himport_* overrides below). Deleted from @options so it never reaches RedisClient::Config.
@@ -145,13 +143,11 @@ class Redis
   end
 
   def dup(**option_overrides)
-    # inherit_socket and himport_auto_prepare are stripped from @options before the client config
-    # is built (RedisClient::Config doesn't know them); merge the live values back so the
-    # duplicate keeps the caller's settings instead of silently reverting to defaults.
-    # Explicit overrides win — keyspace_notifications relies on this to disable transport
-    # retries on the connection its manager owns.
-    self.class.new(@options.merge(inherit_socket: @inherit_socket,
-                                  himport_auto_prepare: @himport_auto_prepare,
+    # himport_auto_prepare is stripped from @options before the client config is built
+    # (RedisClient::Config doesn't know it); merge the live value back so the duplicate keeps the
+    # caller's setting. Explicit overrides win — keyspace_notifications relies on this to disable
+    # transport retries on the connection its manager owns.
+    self.class.new(@options.merge(himport_auto_prepare: @himport_auto_prepare,
                                   **option_overrides))
   end
 
@@ -223,13 +219,8 @@ class Redis
 
   private
 
-  # Builds @client from @options and applies any instance-level settings (socket inheritance) that
-  # live outside @options. Used both at construction and when the RESP3->RESP2 fallback rebuilds the
-  # client, so those settings survive a protocol downgrade.
   def build_client
-    client = initialize_client(@options)
-    client.inherit_socket! if @inherit_socket
-    client
+    initialize_client(@options)
   end
 
   def initialize_client(options)
