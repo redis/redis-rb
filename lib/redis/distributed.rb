@@ -735,6 +735,28 @@ class Redis
     end
 
     # Return the index of matching elements inside a list.
+    #
+    # Without options, the first match from the head is returned as an Integer,
+    # or nil when the element is not present. With +count:+, an Array of indexes
+    # is returned (empty when nothing matches); +count: 0+ returns every match.
+    # A negative +rank:+ searches from the tail, and +maxlen:+ limits how many
+    # elements are compared.
+    #
+    # @example First occurrence
+    #   redis.lpos("list", "a")
+    #     # => 0
+    # @example Second occurrence, then every occurrence
+    #   redis.lpos("list", "a", rank: 2)
+    #     # => 2
+    #   redis.lpos("list", "a", count: 0)
+    #     # => [0, 2, 4]
+    #
+    # @param [String] key
+    # @param [String] element value to search for
+    # @option options [Integer] :rank which match to return; negative values search from the tail
+    # @option options [Integer] :count number of matches to return; `0` returns all of them
+    # @option options [Integer] :maxlen maximum number of elements to compare
+    # @return [Integer, Array<Integer>, nil]
     def lpos(key, element, **options)
       node_for(key).lpos(key, element, **options)
     end
