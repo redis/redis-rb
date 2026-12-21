@@ -181,8 +181,8 @@ class Redis
 
   # Keep the connection so a SELECT queued in the transaction reaches #selected_db
   # before the monitor is released, including when one command in it fails.
-  def multi
-    return multi_through_client if cluster_client?
+  def multi(&block)
+    return multi_through_client(&block) if cluster_client?
 
     staged_commands = MultiConnection::StagedPipeline.new
     synchronize do |client|

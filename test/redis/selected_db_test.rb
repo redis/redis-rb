@@ -861,4 +861,34 @@ class TestSelectedDb < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_selected_db_snapshots_mutable_standalone_transaction_select_argument
+    redis = _new_client(reconnect_attempts: 0)
+    duplicate = nil
+    key = "selected-db:#{object_id}:staged-select"
+    db = +"14"
+    result = redis.multi do |transaction|
+      transaction.call("SELECT", db)
+      db.replace("0")
+    end
+
+    assert_equal ["OK"], result
+    assert_equal 14, redis.selected_db,
+                 "the tracked database must match the SELECT sent by the transaction"
+    assert_equal 14, redis.dup.selected_db
+
+    redis.set(key, "value")
+    duplicate = redis.dup
+    assert_equal "value", duplicate.get(key),
+                 "the transaction must have selected DB 14 before recording it"
+  ensure
+    begin
+      redis&.del(key)
+      duplicate&.del(key)
+    rescue StandardError
+      nil
+    end
+    duplicate&.close
+    redis&.close
+  end
 end

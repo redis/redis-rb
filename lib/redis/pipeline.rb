@@ -353,7 +353,12 @@ class Redis
       end
 
       def call_v(command, &block)
-        @commands << [command, block]
+        staged = if command.is_a?(Array)
+          command.map { |arg| arg.is_a?(String) ? arg.dup : arg }
+        else
+          command
+        end
+        @commands << [staged, block]
       end
 
       def empty?
