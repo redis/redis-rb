@@ -382,4 +382,65 @@ class TestSelectedDb < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_selected_db_tracks_raw_transaction_selects_only_after_exec
+    redis = _new_client(reconnect_attempts: 0)
+
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.select(0)
+    assert_equal "OK", redis.call("DISCARD")
+    assert_equal 15, redis.selected_db,
+                 "a discarded raw transaction must not change the tracked database"
+    assert_equal 15, redis.dup.selected_db
+
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.select(0)
+    assert_equal ["OK"], redis.call("EXEC")
+    assert_equal 0, redis.selected_db,
+                 "a SELECT executed by raw EXEC must be tracked"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_select_when_a_reply_converter_raises
+    redis = _new_client(reconnect_attempts: 0)
+
+    error = assert_raises(RuntimeError) do
+      redis.pipelined do |pipeline|
+        pipeline.call("SELECT", 14) { raise "decode failed" }
+      end
+    end
+    assert_equal "decode failed", error.message
+    assert_equal 14, redis.selected_db,
+                 "a pipeline SELECT must be tracked before its converter raises"
+    assert_equal 14, redis.dup.selected_db
+
+    error = assert_raises(RuntimeError) do
+      redis.call("SELECT", 15) { raise "decode failed" }
+    end
+    assert_equal "decode failed", error.message
+    assert_equal 15, redis.selected_db,
+                 "a direct SELECT must be tracked before its converter raises"
+    assert_equal 15, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_select_after_a_reply_converter_raises_in_a_pipeline
+    redis = _new_client(reconnect_attempts: 0)
+
+    error = assert_raises(RuntimeError) do
+      redis.pipelined do |pipeline|
+        pipeline.call("GET", "missing-key") { raise "decode failed" }
+        pipeline.select(14)
+      end
+    end
+    assert_equal "decode failed", error.message
+    assert_equal 14, redis.selected_db,
+                 "a later SELECT must still be tracked when an earlier converter raises"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
 end

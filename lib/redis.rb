@@ -104,6 +104,7 @@ class Redis
     @configured_db = configured_db.is_a?(Integer) ? configured_db : 0
     @selected_db = @configured_db
     @selected_db_connection = physical_connection
+    @raw_transaction = nil
   end
 
   # Run code without the client reconnecting
@@ -127,6 +128,7 @@ class Redis
   def close
     @client.close
     @subscription_client&.close
+    @raw_transaction = nil
   end
   alias disconnect! close
 
@@ -360,14 +362,73 @@ class Redis
 
   # A SELECT or RESET changes the database on the connection, including raw
   # `call("SELECT", n)`, symbol command names, and `RESET` returning to DB 0.
-  def track_database_selection(command)
+  # Raw MULTI commands only queue SELECT/RESET; apply them when EXEC runs and
+  # drop them on DISCARD.
+  def track_database_selection(command, reply)
     return if cluster_client? || !command.is_a?(Array)
 
     name = command.first.to_s
-    if command.size == 2 && name.casecmp?("select")
-      record_selected_db(command[1])
-    elsif command.size == 1 && name.casecmp?("reset")
-      record_selected_db(0)
+    if command.size == 1
+      if name.casecmp?("multi")
+        if reply == "OK"
+          @raw_transaction = { connection: physical_connection, position: 0, selections: [] }
+        end
+        return
+      elsif name.casecmp?("discard")
+        @raw_transaction = nil
+        return
+      elsif name.casecmp?("exec")
+        transaction = active_raw_transaction
+        @raw_transaction = nil
+        apply_raw_transaction_selections(transaction, reply)
+        return
+      elsif name.casecmp?("reset") && reply == "RESET"
+        @raw_transaction = nil
+        record_selected_db(0)
+        return
+      end
+    end
+
+    if (transaction = active_raw_transaction) && reply == "QUEUED"
+      position = transaction[:position]
+      transaction[:position] += 1
+      if command.size == 2 && name.casecmp?("select")
+        transaction[:selections] << [position, :select, command[1]]
+      elsif command.size == 1 && name.casecmp?("reset")
+        transaction[:selections] << [position, :reset, 0]
+      end
+      return
+    end
+
+    return unless reply == "OK" && command.size == 2 && name.casecmp?("select")
+
+    @raw_transaction = nil
+    record_selected_db(command[1])
+  rescue ArgumentError, TypeError
+    nil
+  end
+
+  def active_raw_transaction
+    transaction = @raw_transaction
+    return unless transaction
+
+    connected = @client.respond_to?(:connected?) && @client.connected?
+    return transaction if connected && transaction[:connection].equal?(physical_connection)
+
+    @raw_transaction = nil
+  rescue ::RedisClient::Error
+    @raw_transaction = nil
+  end
+
+  def apply_raw_transaction_selections(transaction, reply)
+    return unless transaction && reply.is_a?(Array)
+
+    transaction[:selections].reverse_each do |position, kind, value|
+      next if position >= reply.size
+      next unless reply[position] == (kind == :reset ? "RESET" : "OK")
+
+      record_selected_db(kind == :reset ? 0 : value)
+      break
     end
   end
 
@@ -389,10 +450,15 @@ class Redis
 
   def send_command(command, &block)
     synchronize do |client|
-      reply = client.call_v(command, &block)
+      reply = begin
+        client.call_v(command)
+      rescue StandardError
+        @raw_transaction = nil
+        raise
+      end
       reset_selected_db_if_reconnected(client)
-      track_database_selection(command)
-      reply
+      track_database_selection(command, reply)
+      block ? block.call(reply) : reply
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)
@@ -400,9 +466,9 @@ class Redis
 
   def send_blocking_command(command, timeout, &block)
     synchronize do |client|
-      reply = client.blocking_call_v(timeout, command, &block)
+      reply = client.blocking_call_v(timeout, command)
       reset_selected_db_if_reconnected(client)
-      reply
+      block ? block.call(reply) : reply
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)

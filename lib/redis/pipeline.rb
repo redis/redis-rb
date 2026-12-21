@@ -78,8 +78,14 @@ class Redis
       )
       @selections.concat(transaction_selections)
       @pipeline.call_v([:exec]) do |result|
-        returned = multi_future._set(result)
-        record_error(multi_future.error) if multi_future.error
+        begin
+          returned = multi_future._set(result)
+        rescue StandardError => conversion_error
+          record_error(conversion_error, force: true)
+          returned = result
+        else
+          record_error(multi_future.error) if multi_future.error
+        end
         returned
       end
       @futures << multi_future
@@ -134,18 +140,20 @@ class Redis
     end
 
     def handle_reply(result, future, selection)
+      settle_selection(selection, result)
       if error
-        settle_selection(selection, result)
         result
       elsif @exception && result.is_a?(::StandardError)
         future._set(result)
         record_error(result)
-        settle_selection(selection, result)
         result
       else
-        returned = future._set(result)
-        settle_selection(selection, result)
-        returned
+        begin
+          future._set(result)
+        rescue StandardError => conversion_error
+          record_error(conversion_error, force: true)
+          result
+        end
       end
     end
 
@@ -153,8 +161,8 @@ class Redis
       selection&.settle(result)
     end
 
-    def record_error(error)
-      return unless @exception && error.is_a?(::StandardError)
+    def record_error(error, force: false)
+      return unless (force || @exception) && error.is_a?(::StandardError)
 
       @error_state[:error] ||= error
     end
