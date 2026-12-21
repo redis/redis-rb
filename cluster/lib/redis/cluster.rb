@@ -255,6 +255,10 @@ class Redis
     }.freeze
     private_constant :DEFAULT_COMMAND_ROUTINGS
 
+    def translate_subscription_error(error)
+      Redis::Cluster::Client.translate_error!(error)
+    end
+
     def initialize_client(options)
       command_routings = DEFAULT_COMMAND_ROUTINGS.merge((options[:command_routings] || {}).transform_keys(&:to_s))
       # protocol defaults to 3 (RESP3) but a caller-provided protocol: in options overrides it.

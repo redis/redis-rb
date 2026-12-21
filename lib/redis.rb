@@ -105,7 +105,8 @@ class Redis
     end
   end
 
-  # Test whether or not the client is connected
+  # Test whether the command client or a subscription wrapper is connected.
+  # A dropped subscription socket is detected on the next read.
   def connected?
     @client.connected? || @subscription_client&.connected?
   end
@@ -304,6 +305,10 @@ class Redis
     raise
   end
 
+  def translate_subscription_error(error)
+    Client.translate_error!(error)
+  end
+
   def _subscription(method, timeout, channels, block)
     if block
       if @subscription_client
@@ -335,6 +340,11 @@ class Redis
 
       client.call_v([method].concat(channels))
     end
+  rescue ::RedisClient::Error => error
+    # Translate subscription-socket errors to Redis:: errors.
+    raise if Client.resp3_unsupported?(error)
+
+    translate_subscription_error(error)
   end
 end
 

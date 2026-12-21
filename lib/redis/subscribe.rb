@@ -34,6 +34,11 @@ class Redis
       @pending_writes_lock.synchronize { @pending_writes -= 1 }
     end
 
+    # Report whether the wrapper is open; a dropped socket is detected on the next read.
+    def connected?
+      !@closed
+    end
+
     def subscribe(*channels, &block)
       subscription("subscribe", "unsubscribe", channels, block)
     end

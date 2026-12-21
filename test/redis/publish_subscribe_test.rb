@@ -383,7 +383,45 @@ class TestPublishSubscribe < Minitest::Test
     end
   end
 
+  def test_subscribe_connection_error_is_a_redis_error
+    assert_subscription_connection_error(:subscribe, "news", :message)
+  end
+
+  def test_psubscribe_connection_error_is_a_redis_error
+    assert_subscription_connection_error(:psubscribe, "news*", :pmessage)
+  end
+
+  def test_ssubscribe_connection_error_is_a_redis_error
+    assert_subscription_connection_error(:ssubscribe, "news", :smessage)
+  end
+
+  def test_connected_is_true_while_subscribed
+    subscribed = Queue.new
+    subscriber = nil
+    thread = new_thread do |r|
+      subscriber = r
+      r.subscribe(channel_name) do |on|
+        on.subscribe { |_channel, _count| subscribed << true }
+        on.message {}
+      end
+    end
+
+    assert subscribed.pop(timeout: 2), "expected the subscribe acknowledgement"
+    assert_equal true, subscriber.connected?
+
+    subscriber.unsubscribe(channel_name)
+    refute_nil thread.join(2)
+  end
+
   private
+
+  def assert_subscription_connection_error(method, channel, callback)
+    redis_mock(method => ->(*_) { :close }) do |redis|
+      assert_raises(Redis::ConnectionError) do
+        redis.public_send(method, channel) { |on| on.public_send(callback) {} }
+      end
+    end
+  end
 
   def new_thread(&block)
     redis = Redis.new(OPTIONS)

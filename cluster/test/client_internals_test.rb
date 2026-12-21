@@ -72,6 +72,21 @@ class TestClusterClientInternals < Minitest::Test
     refute Redis::Client.resp3_unsupported?(RedisClient::Cluster::InitialSetupError.from_errors([other]))
   end
 
+  def test_subscribe_initial_setup_error_keeps_cluster_error_class
+    redis = Redis::Cluster.new(
+      nodes: [{ host: "127.0.0.1", port: 1 }],
+      reconnect_attempts: 0,
+      timeout: 0.1,
+      connect_timeout: 0.1
+    )
+
+    assert_raises(Redis::Cluster::InitialSetupError) do
+      redis.subscribe("news") { |on| on.subscribe {} }
+    end
+  ensure
+    redis&.close
+  end
+
   def test_acl_auth_success
     target_version "6.0.0" do
       with_acl do |username, password|
