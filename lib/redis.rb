@@ -105,8 +105,8 @@ class Redis
     end
   end
 
-  # Test whether the command client is connected or a subscription wrapper is still open.
-  # A dropped subscription socket is detected on the next read, not here.
+  # Test whether the command client or a subscription wrapper is connected.
+  # A dropped subscription socket is detected on the next read.
   def connected?
     @client.connected? || @subscription_client&.connected?
   end
@@ -305,6 +305,10 @@ class Redis
     raise
   end
 
+  def translate_subscription_error(error)
+    Client.translate_error!(error)
+  end
+
   def _subscription(method, timeout, channels, block)
     if block
       if @subscription_client
@@ -337,16 +341,10 @@ class Redis
       client.call_v([method].concat(channels))
     end
   rescue ::RedisClient::Error => error
-    # The subscription socket is a raw RedisClient::PubSub, so its read and write errors
-    # (connection loss, a server error reply to UNSUBSCRIBE, ...) arrive untranslated. Like every
-    # other public path, callers must see a Redis:: error so `rescue Redis::BaseError` works.
+    # Translate subscription-socket errors to Redis:: errors.
     raise if Client.resp3_unsupported?(error)
 
-    if defined?(Redis::Cluster::Client) && @client.is_a?(Redis::Cluster::Client)
-      Redis::Cluster::Client.translate_error!(error)
-    else
-      Client.translate_error!(error)
-    end
+    translate_subscription_error(error)
   end
 end
 
