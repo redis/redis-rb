@@ -52,7 +52,7 @@ class Redis
 
     def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil,
                    connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil, order_state: nil,
-                   defer_replies: false, deferred_replies: nil)
+                   defer_replies: false, deferred_replies: nil, standalone: false)
       @pipeline = pipeline
       @client = client
       @futures = futures
@@ -65,6 +65,7 @@ class Redis
       @order_state = order_state || { next: 0 }
       @defer_replies = defer_replies
       @deferred_replies = deferred_replies || []
+      @standalone = standalone
       @executing_connection = nil
       @executing_connection_resolved = false
       @command_index = 0
@@ -122,6 +123,7 @@ class Redis
         order_state: @order_state,
         defer_replies: @defer_replies,
         deferred_replies: @deferred_replies,
+        standalone: @standalone,
         raw_transaction_reader: @raw_transaction_reader,
         raw_transaction_writer: @raw_transaction_writer
       )
@@ -173,7 +175,9 @@ class Redis
       @pipeline.call_v(command) do |result|
         if @defer_replies
           prepare_reply(result, selection, command, internal, order)
-          @deferred_replies << DeferredReply.new(result, future, self, nil, false, selection)
+          deferred = DeferredReply.new(result, future, self, nil, false, selection)
+          @deferred_replies << deferred
+          track_standalone_deferred(deferred, command) if @standalone
           result
         else
           handle_reply(result, future, selection, command, internal, order)
@@ -191,7 +195,9 @@ class Redis
       @pipeline.blocking_call_v(timeout, command) do |result|
         if @defer_replies
           prepare_reply(result, selection, command, false, order)
-          @deferred_replies << DeferredReply.new(result, future, self, nil, false, selection)
+          deferred = DeferredReply.new(result, future, self, nil, false, selection)
+          @deferred_replies << deferred
+          track_standalone_deferred(deferred, command) if @standalone
           result
         else
           handle_reply(result, future, selection, command, false, order)
@@ -402,17 +408,12 @@ class Redis
     def settle_standalone_selections(exec_reply)
       return unless exec_reply.is_a?(::Array)
 
-      exec_index = 0
-      @deferred_replies.each do |deferred|
-        next unless deferred.result == "QUEUED"
-
+      standalone_queued_deferreds.each_with_index do |deferred, exec_index|
         selection = deferred.selection
-        if selection && !selection.settled
-          settle_selection(selection, exec_reply[exec_index], executing_connection)
-        end
-        exec_index += 1
+        next unless selection && !selection.settled
+
+        settle_selection(selection, exec_reply[exec_index], executing_connection)
       end
-      settle_selections_from_results(exec_reply)
     end
 
     def finish_standalone_results(raw_results)
@@ -425,12 +426,8 @@ class Redis
       return exec_reply unless exec_reply.is_a?(::Array)
 
       values = []
-      exec_index = 0
-      @deferred_replies.each do |deferred|
-        next unless deferred.result == "QUEUED"
-
+      standalone_queued_deferreds.each_with_index do |deferred, exec_index|
         reply = exec_reply[exec_index]
-        exec_index += 1
         if reply.is_a?(::StandardError)
           raise error if error
 
@@ -445,6 +442,27 @@ class Redis
     end
 
     private
+
+    def standalone_queued_deferreds
+      @standalone_queued_deferreds ||= []
+    end
+
+    def track_standalone_deferred(deferred, command)
+      return unless @standalone
+
+      queued = standalone_queued_deferreds
+      name = command.is_a?(Array) ? command.first.to_s : ""
+      result = deferred.result
+      if result == "QUEUED"
+        queued << deferred
+      elsif result == "RESET" && name.casecmp?("reset")
+        queued.clear
+      elsif result == "OK" && (name.casecmp?("discard") || name.casecmp?("multi"))
+        queued.clear
+      elsif name.casecmp?("exec")
+        queued.clear
+      end
+    end
 
     # Replies inside MULTI are usually "QUEUED"; only EXEC settles those.
     # RESET and commands after an early abort can reply immediately.

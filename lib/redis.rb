@@ -190,7 +190,8 @@ class Redis
         staged_commands,
         client: client,
         connection_proc: -> { physical_connection(client) },
-        defer_replies: true
+        defer_replies: true,
+        standalone: true
       )
       yield connection
       if staged_commands.empty?
