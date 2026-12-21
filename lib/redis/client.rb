@@ -36,6 +36,39 @@ class Redis
         raise redis_error, error.message, error.backtrace
       end
 
+      # Update credentials on an existing config without replacing the client,
+      # so the live socket keeps its selected database, WATCH, and transaction
+      # state. Returns false for configs this does not support (cluster).
+      def update_config_auth!(config, username, password, db = nil)
+        return false unless config.instance_variable_defined?(:@username) &&
+          config.instance_variable_defined?(:@password)
+
+        config.instance_variable_set(:@username, username)
+        config.instance_variable_set(:@password, password && ->(_) { password })
+
+        if config.instance_variable_defined?(:@client_config)
+          client_config = config.instance_variable_get(:@client_config)
+          if client_config.is_a?(Hash)
+            client_config[:username] = username
+            client_config[:password] = password
+          end
+        end
+        update_config_db!(config, db) unless db.nil?
+        true
+      end
+
+      def update_config_db!(config, db)
+        return false unless config.instance_variable_defined?(:@db)
+
+        db = Integer(db)
+        config.instance_variable_set(:@db, db)
+        if config.instance_variable_defined?(:@client_config)
+          client_config = config.instance_variable_get(:@client_config)
+          client_config[:db] = db if client_config.is_a?(Hash)
+        end
+        true
+      end
+
       # Whether +error+ raised during the connection handshake means the server can't speak RESP3
       # (so we should retry the connection as RESP2). Covers Redis < 6 (no HELLO command, surfaced
       # by redis-client as UnsupportedServer) and any server replying NOPROTO to `HELLO 3`.

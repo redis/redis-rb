@@ -91,6 +91,8 @@ class Redis
     @subscription_client = nil
 
     @client = build_client
+    @selected_db = initial_database
+    @remembered_auth = false
   end
 
   # Run code without the client reconnecting
@@ -258,6 +260,7 @@ class Redis
   def send_command(command, &block)
     synchronize do |client|
       reply = client.call_v(command, &block)
+      track_database_selection(command)
       remember_auth(command)
       reply
     end
@@ -265,10 +268,36 @@ class Redis
     Client.translate_error!(error)
   end
 
+  def initial_database
+    return 0 if @options.key?(:nodes)
+
+    config = @client.config if @client.respond_to?(:config)
+    db = config.respond_to?(:db) ? config.db : @client.db
+    Integer(db)
+  rescue ArgumentError, TypeError
+    0
+  end
+
+  def track_database_selection(command)
+    return unless command.is_a?(Array) && command.size == 2
+
+    name = command[0]
+    return unless name == :select || (name.is_a?(String) && name.casecmp?("select"))
+
+    @selected_db = Integer(command[1])
+    if @remembered_auth
+      @options[:db] = @selected_db
+      Client.update_config_db!(@client.config, @selected_db)
+    end
+  rescue ArgumentError, TypeError
+    nil
+  end
+
   # AUTH changes the credentials of the current socket only. Remember them so a
   # reconnect or fork authenticates with the same user instead of the startup
-  # options, which may have no credentials or the default user. redis-client
-  # keeps credentials in an immutable config, so rebuild the transport client.
+  # options, which may have no credentials or the default user. Update the
+  # existing config instead of replacing the client, so the live socket keeps
+  # its selected database, WATCH, and transaction state.
   def remember_auth(command)
     return unless command.is_a?(Array) && (command.size == 2 || command.size == 3)
 
@@ -278,9 +307,12 @@ class Redis
     username, password = command.size == 3 ? [command[1], command[2]] : [nil, command[1]]
     username = username&.to_s
     password = password.to_s
-    return if @options[:username] == username && @options[:password] == password
-
+    db = @options.key?(:nodes) ? nil : @selected_db
     @options = @options.merge(username: username, password: password)
+    @options[:db] = db if db
+    @remembered_auth = Client.update_config_auth!(@client.config, username, password, db)
+    return if @remembered_auth
+
     @client.close
     @client = build_client
   end
