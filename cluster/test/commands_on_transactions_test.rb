@@ -30,9 +30,25 @@ class TestClusterCommandsOnTransactions < Minitest::Test
   end
 
   def test_unwatch
-    assert_raises(Redis::Cluster::AmbiguousNodeError) do
-      redis.unwatch
+    assert_equal('OK', redis.unwatch)
+  end
+
+  def test_unwatch_on_cluster_client_inside_watch_block
+    redis.set('{key}1', 'initial')
+    other = build_another_client
+
+    result = redis.watch('{key}1') do |cli|
+      assert_equal('OK', redis.unwatch)
+      other.set('{key}1', 'changed')
+      cli.multi do |tx|
+        tx.set('{key}1', 'final')
+      end
     end
+
+    assert_equal(['OK'], result)
+    assert_equal('final', redis.get('{key}1'))
+  ensure
+    other&.close
   end
 
   def test_watch

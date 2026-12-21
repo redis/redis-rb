@@ -142,9 +142,25 @@ class Redis
               self, router, @command_builder, node: c, slot: slot, asking: asking
             )
 
-            result = yield transaction
-            c.call('UNWATCH') unless transaction.lock_released?
-            result
+            previous_transaction = @active_transaction
+            @active_transaction = transaction
+            begin
+              result = yield transaction
+              c.call('UNWATCH') unless transaction.lock_released?
+              result
+            ensure
+              @active_transaction = previous_transaction
+            end
+          end
+        end
+      end
+
+      def unwatch
+        handle_errors do
+          if @active_transaction
+            @active_transaction.unwatch
+          else
+            'OK'
           end
         end
       end
