@@ -194,7 +194,7 @@ class Redis
 
       name = command.first.to_s
       selection = if command.size == 2 && name.casecmp?("select")
-        Selection.new(:select, command[1], index, nil, false, nil, order)
+        Selection.new(:select, snapshot_db_arg(command[1]), index, nil, false, nil, order)
       elsif command.size == 1 && name.casecmp?("reset")
         Selection.new(:reset, 0, index, nil, false, nil, order)
       end
@@ -284,7 +284,7 @@ class Redis
         position = transaction[:position]
         transaction[:position] += 1
         if command.size == 2 && name.casecmp?("select")
-          transaction[:selections] << [position, :select, command[1]]
+          transaction[:selections] << [position, :select, snapshot_db_arg(command[1])]
         elsif command.size == 1 && name.casecmp?("reset")
           transaction[:selections] << [position, :reset, 0]
         end
@@ -292,6 +292,10 @@ class Redis
       end
 
       selection
+    end
+
+    def snapshot_db_arg(db)
+      db.is_a?(String) ? db.dup : db
     end
 
     def active_raw_transaction(connection)
@@ -347,7 +351,40 @@ class Redis
       raise Redis::BaseError, "Can't nest multi transaction"
     end
 
+    def apply_immediate_db_selection
+      selection = @immediate_state && @immediate_state[:selection]
+      return unless selection && !selection.settled
+
+      result = selection.kind == :reset ? "RESET" : "OK"
+      settle_selection(selection, result, executing_connection)
+    end
+
     private
+
+    def track_selection(command, index, order)
+      selection = super
+      track_immediate_db_selection(command, selection) unless @defer_replies
+      selection
+    end
+
+    def track_immediate_db_selection(command, selection)
+      return unless command.is_a?(Array)
+
+      state = @immediate_state ||= { in_multi: true, selection: nil }
+      name = command.first.to_s
+      if state[:in_multi]
+        if command.size == 1 && name.casecmp?("reset")
+          state[:in_multi] = false
+          state[:selection] = selection if selection
+        elsif command.size == 1 && (name.casecmp?("discard") || name.casecmp?("exec"))
+          state[:in_multi] = false
+        end
+      elsif command.size == 1 && name.casecmp?("multi")
+        state[:in_multi] = true
+      elsif selection
+        state[:selection] = selection
+      end
+    end
 
     # Replies inside MULTI are usually "QUEUED"; only EXEC settles those.
     # RESET and commands after an early abort can reply immediately.

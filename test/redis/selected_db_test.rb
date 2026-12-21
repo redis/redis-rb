@@ -785,4 +785,42 @@ class TestSelectedDb < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_selected_db_tracks_immediate_reset_in_a_standalone_transaction
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(14)
+
+    assert_raises(Redis::CommandError) do
+      redis.multi { |transaction| transaction.reset }
+    end
+
+    assert_equal 0, redis.selected_db,
+                 "RESET executes immediately inside standalone MULTI and must be tracked"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_snapshots_mutable_raw_select_argument
+    redis = _new_client(reconnect_attempts: 0)
+    db = +"14"
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.call("SELECT", db)
+    db.replace("0")
+    assert_equal ["OK"], redis.call("EXEC")
+    assert_equal 14, redis.selected_db,
+                 "a mutated argument must not change a raw SELECT queued by a call"
+    assert_equal 14, redis.dup.selected_db
+
+    redis.call("MULTI")
+    db = +"0"
+    assert_equal(["QUEUED"], redis.pipelined { |pipeline| pipeline.call("SELECT", db) })
+    db.replace("14")
+    assert_equal ["OK"], redis.call("EXEC")
+    assert_equal 0, redis.selected_db,
+                 "a mutated argument must not change a raw SELECT queued by a pipeline"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
 end

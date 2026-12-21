@@ -214,6 +214,13 @@ class Redis
         yield connection
         generation_before = @selected_db_generation
       end
+    rescue StandardError => error
+      if connection && (error.is_a?(::RedisClient::CommandError) || error.is_a?(Redis::CommandError))
+        connection.apply_immediate_db_selection
+        db = connection.db
+        record_selected_db(db) unless db.nil?
+      end
+      raise
     ensure
       if connection && !selections_settled && @selected_db_generation == generation_before
         settle_selections.call(raw_results)
@@ -429,7 +436,7 @@ class Redis
       position = transaction[:position]
       transaction[:position] += 1
       if command.size == 2 && name.casecmp?("select")
-        transaction[:selections] << [position, :select, command[1]]
+        transaction[:selections] << [position, :select, snapshot_db_arg(command[1])]
       elsif command.size == 1 && name.casecmp?("reset")
         transaction[:selections] << [position, :reset, 0]
       end
@@ -442,6 +449,10 @@ class Redis
     record_selected_db(command[1])
   rescue ArgumentError, TypeError
     nil
+  end
+
+  def snapshot_db_arg(db)
+    db.is_a?(String) ? db.dup : db
   end
 
   def active_raw_transaction
