@@ -1,3 +1,11 @@
+# Unreleased
+
+## Bug fixes
+
+- `Redis::Cluster#unwatch` no longer raises `AmbiguousNodeError`. Inside a `watch` block it clears
+  the watched keys on the pinned node, also when called on the outer cluster client. Outside a
+  `watch` block it returns `"OK"` without sending a command. (#955)
+
 # 6.1.1
 
 No cluster-specific changes. The pub/sub fix in the `redis` gem applies to `Redis::Cluster` too

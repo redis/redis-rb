@@ -156,6 +156,20 @@ class Redis
       synchronize { |c| c.watch(*keys, &block) }
     end
 
+    # Forget about all watched keys.
+    #
+    # In cluster mode #watch requires a block. Calling #unwatch inside that block
+    # clears the watched keys on the pinned node. Outside the block there are no
+    # watched keys to clear for this client, so it returns `"OK"` without sending
+    # a command.
+    #
+    # @return [String] `"OK"`
+    #
+    # @see #watch
+    def unwatch
+      synchronize(&:unwatch)
+    end
+
     # HIMPORT on cluster: redis-cluster-client (>= 0.16.6) routes the whole family natively from
     # the server's command metadata — PREPARE/DISCARD/DISCARDALL fan out to all primaries per
     # their request_policy:all_shards tip (fieldsets are per-connection session state, so every

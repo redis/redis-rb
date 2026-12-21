@@ -98,6 +98,8 @@ end
 
 In a cluster mode client, you need to pass a block if you call the watch method and you need to specify an argument to the block.
 Also, you should use the block argument as a receiver to call commands in the block.
+`unwatch` also works when called on the outer cluster client inside the `watch` block.
+Outside a `watch` block, `unwatch` returns `"OK"` without sending a command.
 Although the above restrictions are needed, this implementations is compatible with a standalone client.
 
 ## MGET, MSET and DEL
