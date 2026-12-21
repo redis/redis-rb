@@ -1,3 +1,11 @@
+# Unreleased
+
+## Bug fixes
+
+- Credentials given to `Redis#auth` (or a raw `AUTH` call) now survive reconnects and forks
+  instead of reverting to the startup options, which could drop authentication or fall back to
+  the default user. (#909)
+
 # 6.1.1
 
 ## Bug fixes

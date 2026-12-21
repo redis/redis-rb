@@ -257,10 +257,32 @@ class Redis
 
   def send_command(command, &block)
     synchronize do |client|
-      client.call_v(command, &block)
+      reply = client.call_v(command, &block)
+      remember_auth(command)
+      reply
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)
+  end
+
+  # AUTH changes the credentials of the current socket only. Remember them so a
+  # reconnect or fork authenticates with the same user instead of the startup
+  # options, which may have no credentials or the default user. redis-client
+  # keeps credentials in an immutable config, so rebuild the transport client.
+  def remember_auth(command)
+    return unless command.is_a?(Array) && (command.size == 2 || command.size == 3)
+
+    name = command[0]
+    return unless name == :auth || (name.is_a?(String) && name.casecmp?("auth"))
+
+    username, password = command.size == 3 ? [command[1], command[2]] : [nil, command[1]]
+    username = username&.to_s
+    password = password.to_s
+    return if @options[:username] == username && @options[:password] == password
+
+    @options = @options.merge(username: username, password: password)
+    @client.close
+    @client = build_client
   end
 
   def send_blocking_command(command, timeout, &block)

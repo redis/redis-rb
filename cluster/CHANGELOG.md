@@ -1,3 +1,10 @@
+# Unreleased
+
+## Bug fixes
+
+- Credentials given to `AUTH` now survive reconnects and forks; see the main
+  [CHANGELOG](../CHANGELOG.md). (#909)
+
 # 6.1.1
 
 No cluster-specific changes. The pub/sub fix in the `redis` gem applies to `Redis::Cluster` too
