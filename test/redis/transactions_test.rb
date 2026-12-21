@@ -53,6 +53,39 @@ class TestTransactions < Minitest::Test
     assert_equal "s2", bar_future.value
   end
 
+  def test_multi_stages_nested_command_arguments
+    first_key = "staged-pairs-a"
+    second_key = "staged-pairs-b"
+    pairs = [first_key, "1"]
+
+    r.multi do |m|
+      m.mset(pairs)
+      pairs.replace([second_key, "2"])
+      m.mset(pairs)
+    end
+
+    assert_equal "1", r.get(first_key)
+    assert_equal "2", r.get(second_key)
+  ensure
+    r.del(first_key, second_key)
+  end
+
+  def test_multi_preserves_first_reply_converter_error
+    key = "nonint-first-error"
+    r.set(key, "not-an-integer")
+
+    error = assert_raises(RuntimeError) do
+      r.multi do |m|
+        m.call("PING") { raise "decode failed" }
+        m.incr(key)
+      end
+    end
+
+    assert_equal "decode failed", error.message
+  ensure
+    r.del(key)
+  end
+
   def test_assignment_inside_multi_exec_block
     r.multi do |m|
       @first = m.sadd?("foo", 1)

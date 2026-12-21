@@ -4,6 +4,28 @@ require "delegate"
 
 class Redis
   class PipelinedConnection
+    def self.snapshot_command(command)
+      return command unless command.is_a?(Array)
+
+      command.map { |argument| snapshot_argument(argument) }
+    end
+
+    def self.snapshot_argument(argument)
+      case argument
+      when String
+        argument.dup
+      when Array
+        argument.map { |element| snapshot_argument(element) }
+      when Hash
+        argument.each_with_object({}) do |(key, value), copy|
+          copy[snapshot_argument(key)] = snapshot_argument(value)
+        end
+      else
+        argument
+      end
+    end
+    private_class_method :snapshot_argument
+
     Selection = Struct.new(:kind, :value, :index, :result, :settled, :connection, :order) do
       def settle(reply)
         return if settled
@@ -297,9 +319,7 @@ class Redis
     end
 
     def snapshot_command(command)
-      return command unless command.is_a?(Array)
-
-      command.map { |arg| arg.is_a?(String) ? arg.dup : arg }
+      self.class.snapshot_command(command)
     end
 
     def snapshot_db_arg(db)
@@ -361,12 +381,7 @@ class Redis
       end
 
       def call_v(command, &block)
-        staged = if command.is_a?(Array)
-          command.map { |arg| arg.is_a?(String) ? arg.dup : arg }
-        else
-          command
-        end
-        @commands << [staged, block]
+        @commands << [Redis::PipelinedConnection.snapshot_command(command), block]
       end
 
       def empty?
@@ -416,7 +431,11 @@ class Redis
 
         reply = exec_reply[exec_index]
         exec_index += 1
-        raise reply if reply.is_a?(::StandardError)
+        if reply.is_a?(::StandardError)
+          raise error if error
+
+          raise reply
+        end
 
         values << complete_reply(reply, deferred.future)
       end
