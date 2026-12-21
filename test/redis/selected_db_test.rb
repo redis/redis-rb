@@ -801,6 +801,44 @@ class TestSelectedDb < Minitest::Test
     redis&.close
   end
 
+  def test_selected_db_settles_standalone_immediate_selections_from_actual_replies
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(14)
+
+    assert_raises(Redis::CommandError) do
+      redis.multi do |transaction|
+        transaction.reset
+        transaction.select(-1)
+      end
+    end
+    assert_equal 0, redis.selected_db,
+                 "a rejected SELECT after RESET must leave the socket database at 0"
+    assert_equal 0, redis.dup.selected_db
+
+    assert_raises(Redis::CommandError) do
+      redis.multi do |transaction|
+        transaction.reset
+        transaction.select(1)
+      end
+    end
+    assert_equal 1, redis.selected_db,
+                 "a successful SELECT after RESET must be tracked from its actual reply"
+    assert_equal 1, redis.dup.selected_db
+
+    redis_mock(reset: -> { "-NOPERM reset denied" },
+               exec: -> { "-EXECABORT Transaction discarded because of previous errors." }) do |mocked|
+      mocked.select(14)
+      assert_raises(Redis::CommandError) do
+        mocked.multi { |transaction| transaction.reset }
+      end
+      assert_equal 14, mocked.selected_db,
+                   "a rejected RESET must not change the tracked database"
+      assert_equal 14, mocked.dup.selected_db
+    end
+  ensure
+    redis&.close
+  end
+
   def test_selected_db_snapshots_mutable_raw_select_argument
     redis = _new_client(reconnect_attempts: 0)
     db = +"14"

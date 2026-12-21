@@ -26,7 +26,7 @@ class Redis
       end
     end
 
-    DeferredReply = Struct.new(:result, :future, :connection, :selection_connection, :exec)
+    DeferredReply = Struct.new(:result, :future, :connection, :selection_connection, :exec, :selection)
 
     def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil,
                    connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil, order_state: nil,
@@ -150,7 +150,7 @@ class Redis
       @pipeline.call_v(command) do |result|
         if @defer_replies
           prepare_reply(result, selection, command, internal, order)
-          @deferred_replies << DeferredReply.new(result, future, self, nil, false)
+          @deferred_replies << DeferredReply.new(result, future, self, nil, false, selection)
           result
         else
           handle_reply(result, future, selection, command, internal, order)
@@ -167,7 +167,7 @@ class Redis
       @pipeline.blocking_call_v(timeout, command) do |result|
         if @defer_replies
           prepare_reply(result, selection, command, false, order)
-          @deferred_replies << DeferredReply.new(result, future, self, nil, false)
+          @deferred_replies << DeferredReply.new(result, future, self, nil, false, selection)
           result
         else
           handle_reply(result, future, selection, command, false, order)
@@ -347,44 +347,70 @@ class Redis
   end
 
   class MultiConnection < PipelinedConnection
+    class StagedPipeline
+      def initialize
+        @commands = []
+      end
+
+      def call_v(command, &block)
+        @commands << [command, block]
+      end
+
+      def empty?
+        @commands.empty?
+      end
+
+      def replay(raw_pipeline)
+        @commands.each do |command, block|
+          raw_pipeline.call_v(command, &block)
+        end
+      end
+    end
+
     def multi
       raise Redis::BaseError, "Can't nest multi transaction"
     end
 
-    def apply_immediate_db_selection
-      selection = @immediate_state && @immediate_state[:selection]
-      return unless selection && !selection.settled
+    def settle_standalone_selections(exec_reply)
+      return unless exec_reply.is_a?(::Array)
 
-      result = selection.kind == :reset ? "RESET" : "OK"
-      settle_selection(selection, result, executing_connection)
+      exec_index = 0
+      @deferred_replies.each do |deferred|
+        next unless deferred.result == "QUEUED"
+
+        selection = deferred.selection
+        if selection && !selection.settled
+          settle_selection(selection, exec_reply[exec_index], executing_connection)
+        end
+        exec_index += 1
+      end
+      settle_selections_from_results(exec_reply)
+    end
+
+    def finish_standalone_results(raw_results)
+      return [] if @deferred_replies.empty?
+
+      raw_error = raw_results.find { |result| result.is_a?(::StandardError) }
+      exec_reply = raw_results.last
+      raise raw_error if raw_error
+      return nil if exec_reply.nil?
+      return exec_reply unless exec_reply.is_a?(::Array)
+
+      values = []
+      exec_index = 0
+      @deferred_replies.each do |deferred|
+        next unless deferred.result == "QUEUED"
+
+        reply = exec_reply[exec_index]
+        exec_index += 1
+        raise reply if reply.is_a?(::StandardError)
+
+        values << complete_reply(reply, deferred.future)
+      end
+      values
     end
 
     private
-
-    def track_selection(command, index, order)
-      selection = super
-      track_immediate_db_selection(command, selection) unless @defer_replies
-      selection
-    end
-
-    def track_immediate_db_selection(command, selection)
-      return unless command.is_a?(Array)
-
-      state = @immediate_state ||= { in_multi: true, selection: nil }
-      name = command.first.to_s
-      if state[:in_multi]
-        if command.size == 1 && name.casecmp?("reset")
-          state[:in_multi] = false
-          state[:selection] = selection if selection
-        elsif command.size == 1 && (name.casecmp?("discard") || name.casecmp?("exec"))
-          state[:in_multi] = false
-        end
-      elsif command.size == 1 && name.casecmp?("multi")
-        state[:in_multi] = true
-      elsif selection
-        state[:selection] = selection
-      end
-    end
 
     # Replies inside MULTI are usually "QUEUED"; only EXEC settles those.
     # RESET and commands after an early abort can reply immediately.

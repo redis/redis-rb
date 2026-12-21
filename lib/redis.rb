@@ -182,49 +182,33 @@ class Redis
   # Keep the connection so a SELECT queued in the transaction reaches #selected_db
   # before the monitor is released, including when one command in it fails.
   def multi
-    connection = nil
-    raw_results = nil
-    selections_settled = false
-    generation_before = @selected_db_generation
-    settle_selections = lambda do |results|
-      next unless connection && results.is_a?(::Array) && !cluster_client?
+    return multi_through_client if cluster_client?
 
-      connection.settle_selections_from_results(results)
-      db = connection.db
-      record_selected_db(db) unless db.nil?
-    end
+    staged_commands = MultiConnection::StagedPipeline.new
     synchronize do |client|
-      client.multi do |raw_transaction|
-        unless cluster_client? || !raw_transaction.respond_to?(:_coerce!)
-          original_coerce = raw_transaction.method(:_coerce!)
-          raw_transaction.define_singleton_method(:_coerce!) do |results|
-            raw_results = results
-            unless selections_settled
-              settle_selections.call(results)
-              selections_settled = true
-            end
-            original_coerce.call(results)
-          end
+      connection = MultiConnection.new(
+        staged_commands,
+        client: client,
+        connection_proc: -> { physical_connection(client) },
+        defer_replies: true
+      )
+      yield connection
+      if staged_commands.empty?
+        []
+      else
+        raw_results = client.pipelined(exception: false) do |raw_pipeline|
+          raw_pipeline.call_v([:multi])
+          staged_commands.replay(raw_pipeline)
+          raw_pipeline.call_v([:exec])
         end
-        connection = MultiConnection.new(
-          raw_transaction,
-          client: client,
-          connection_proc: -> { physical_connection(client) }
-        )
-        yield connection
-        generation_before = @selected_db_generation
-      end
-    rescue StandardError => error
-      if connection && (error.is_a?(::RedisClient::CommandError) || error.is_a?(Redis::CommandError))
-        connection.apply_immediate_db_selection
+        reset_selected_db_if_reconnected(client)
+        exec_reply = raw_results.last
+        connection.settle_standalone_selections(exec_reply) if exec_reply.is_a?(::Array)
         db = connection.db
         record_selected_db(db) unless db.nil?
+        connection.finish_standalone_results(raw_results)
       end
-      raise
     ensure
-      if connection && !selections_settled && @selected_db_generation == generation_before
-        settle_selections.call(raw_results)
-      end
       reset_selected_db_if_reconnected(client)
     end
   rescue ::RedisClient::Error => error
@@ -453,6 +437,22 @@ class Redis
 
   def snapshot_db_arg(db)
     db.is_a?(String) ? db.dup : db
+  end
+
+  def multi_through_client
+    connection = nil
+    synchronize do |client|
+      client.multi do |raw_transaction|
+        connection = MultiConnection.new(
+          raw_transaction,
+          client: client,
+          connection_proc: -> { physical_connection(client) }
+        )
+        yield connection
+      end
+    end
+  rescue ::RedisClient::Error => error
+    Client.translate_error!(error)
   end
 
   def active_raw_transaction
