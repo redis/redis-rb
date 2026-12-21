@@ -94,6 +94,64 @@ class TestClusterClientInternals < Minitest::Test
     end
   end
 
+  def test_auth_credentials_survive_a_reconnect
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        r = _new_client
+        assert_equal "OK", r.auth(username, password)
+
+        r.close
+        assert_equal "PONG", r.ping
+        assert_raises(Redis::PermissionError) { r.set("cluster-auth-reconnect", "value") }
+      ensure
+        r&.close
+      end
+    end
+  end
+
+  def test_auth_credentials_survive_a_fork
+    skip "fork is not supported" unless Process.respond_to?(:fork)
+
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        r = _new_client
+        assert_equal "OK", r.auth(username, password)
+        key = "cluster-auth-fork"
+
+        read, write = IO.pipe
+        pid = fork do
+          read.close
+          begin
+            result = begin
+              r.ping
+              begin
+                r.set(key, "value")
+                "allowed"
+              rescue Redis::PermissionError
+                "denied"
+              end
+            rescue StandardError => error
+              "error: #{error.class}: #{error.message}"
+            end
+            write.write(result)
+          ensure
+            write.close
+            r.close
+          end
+          exit! 0
+        end
+        write.close
+        result = read.read
+        read.close
+        Process.wait(pid)
+
+        assert_equal "denied", result
+      ensure
+        r&.close
+      end
+    end
+  end
+
   # `CLIENT INFO` replies as one space-separated line of `key=value` pairs. Parsing it into fields
   # keeps the assertions exact: `assert_includes info, "lib-name=redis-rb"` would also accept
   # `lib-name=redis-rb-<version>`.
