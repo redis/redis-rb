@@ -420,6 +420,8 @@ class Redis
 
         values << complete_reply(reply, deferred.future)
       end
+      raise error if error
+
       values
     end
 

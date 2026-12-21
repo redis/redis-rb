@@ -892,6 +892,25 @@ class TestSelectedDb < Minitest::Test
     redis&.close
   end
 
+  def test_selected_db_settles_before_raising_standalone_transaction_converter_error
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(14)
+
+    error = assert_raises(RuntimeError) do
+      redis.multi do |transaction|
+        transaction.call("SELECT", 0) { raise "decode failed" }
+        transaction.call("PING")
+      end
+    end
+
+    assert_equal "decode failed", error.message
+    assert_equal 0, redis.selected_db,
+                 "the transaction SELECT must be settled before raising a converter error"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
   def test_selected_db_snapshots_mutable_pipeline_select_argument
     redis = _new_client(reconnect_attempts: 0)
     duplicate = nil
