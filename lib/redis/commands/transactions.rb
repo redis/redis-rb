@@ -37,6 +37,8 @@ class Redis
       #
       # An `#unwatch` is automatically issued if an exception is raised within the
       # block that is a subclass of StandardError and is not a ConnectionError.
+      # A TimeoutError also gets a best-effort `#unwatch`, preserving the original
+      # timeout if the cleanup itself fails.
       #
       # @example With a block
       #   redis.watch("key") do
@@ -68,6 +70,14 @@ class Redis
           if block_given?
             begin
               yield(self)
+            rescue TimeoutError
+              begin
+                unwatch
+              rescue BaseError
+                # The watched connection may also be the one that timed out; keep
+                # the original error while still clearing a healthy connection.
+              end
+              raise
             rescue ConnectionError
               raise
             rescue StandardError

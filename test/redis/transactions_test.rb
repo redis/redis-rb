@@ -321,6 +321,36 @@ class TestTransactions < Minitest::Test
     assert_equal "s3", r.get("foo")
   end
 
+  def test_timeout_inside_watch_is_not_masked_by_unwatch_failure
+    r.stubs(:unwatch).raises(Redis::ConnectionError, "unwatch failed")
+
+    error = assert_raises(Redis::TimeoutError) do
+      r.watch("foo") do
+        raise Redis::TimeoutError, "timeout from another connection"
+      end
+    end
+
+    assert_equal "timeout from another connection", error.message
+  end
+
+  def test_watch_with_a_block_that_times_out_unwatches_healthy_connection
+    r.set("foo", "s1")
+
+    assert_raises(Redis::TimeoutError) do
+      r.watch "foo" do
+        raise Redis::TimeoutError, "read timeout from another connection"
+      end
+    end
+
+    Redis.new(OPTIONS).set("foo", "s2")
+
+    r.multi do |multi|
+      multi.set "foo", "s3"
+    end
+
+    assert_equal "s3", r.get("foo")
+  end
+
   def test_unwatch_with_a_modified_key
     r.watch "foo"
     r.set "foo", "s1"
