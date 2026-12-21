@@ -73,6 +73,17 @@ class TestPipeliningCommands < Minitest::Test
     assert_equal ["OK", "bar", nil], result
   end
 
+  def test_pipeline_propagates_error_from_nested_transaction
+    assert_raises(Redis::CommandError) do
+      r.pipelined do |pipeline|
+        pipeline.multi do |transaction|
+          transaction.call("doesnt_exist")
+          transaction.set("key", "value")
+        end
+      end
+    end
+  end
+
   def test_assignment_of_results_inside_the_block
     r.pipelined do |p|
       @first = p.sadd?("foo", 1)
