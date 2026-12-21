@@ -60,6 +60,51 @@ class TestKeyspaceNotificationsManager < Minitest::Test
     assert_equal "doomed", notification.key
   end
 
+  def test_typed_subscription_defaults_to_configured_database
+    manager = new_manager
+    manager.subscribe_keyspace("default:*")
+    manager.subscribe_keyevent("expired")
+    manager.subscribe_subkeyspace("default:hash")
+    manager.subscribe_subkeyevent("hdel")
+    manager.subscribe_subkeyspaceitem("default:hash", "field")
+    manager.subscribe_subkeyspaceevent("hset", "default:*")
+
+    expected = [
+      CHANNELS.keyspace("default:*", db: DB),
+      CHANNELS.keyevent("expired", db: DB),
+      CHANNELS.subkeyspace("default:hash", db: DB),
+      CHANNELS.subkeyevent("hdel", db: DB),
+      CHANNELS.subkeyspaceitem("default:hash", "field", db: DB),
+      CHANNELS.subkeyspaceevent("hset", "default:*", db: DB)
+    ]
+    expected.each { |pattern| assert_includes manager.registered_patterns, pattern }
+
+    manager.subscribe_keyevent("override", db: 0)
+    manager.subscribe_subkeyspace("override", db: "*")
+    assert_includes manager.registered_patterns, CHANNELS.keyevent("override", db: 0)
+    assert_includes manager.registered_patterns, CHANNELS.subkeyspace("override", db: "*")
+  end
+
+  def test_typed_subscription_defaults_to_url_database_without_connecting
+    client = Redis.new(url: "redis://localhost:#{PORT}/7", timeout: TIMEOUT, reconnect_attempts: 0)
+    manager = client.keyspace_notifications
+    @managers << manager
+
+    assert_equal 7, manager.send(:db_for, nil)
+    assert_equal 0, manager.send(:db_for, 0)
+    assert_equal "*", manager.send(:db_for, "*")
+
+    sentinel_client = Redis.new(
+      name: "mymaster", sentinels: [{ host: "127.0.0.1", port: 1 }], db: 9, reconnect_attempts: 0
+    )
+    sentinel_manager = sentinel_client.keyspace_notifications
+    @managers << sentinel_manager
+    assert_equal 9, sentinel_manager.send(:db_for, nil)
+  ensure
+    sentinel_client&.close
+    client&.close
+  end
+
   def test_pattern_subscription_receives_matching_channels
     queue = Queue.new
     manager = new_manager
