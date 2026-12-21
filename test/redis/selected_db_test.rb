@@ -254,4 +254,132 @@ class TestSelectedDb < Minitest::Test
     duplicate&.close
     redis&.close
   end
+
+  def test_selected_db_resets_when_transport_reconnects_within_a_call
+    redis = _new_client(reconnect_attempts: 1)
+    admin = Redis.new(port: PORT, db: 15)
+    redis.select(14)
+    client_id = redis.call("CLIENT", "ID")
+    admin.call("CLIENT", "KILL", "ID", client_id.to_s, "SKIPME", "yes")
+
+    assert_equal "PONG", redis.ping,
+                 "the command must reconnect and retry after the socket is killed"
+    assert_equal 15, redis.selected_db,
+                 "a reconnect inside a call restores the configured database"
+    assert_equal 15, redis.dup.selected_db
+  ensure
+    admin&.close
+    redis&.close
+  end
+
+  def test_selected_db_ignores_select_in_an_aborted_transaction_nested_in_a_pipeline
+    redis = _new_client(reconnect_attempts: 0)
+    key = "selected-db:#{object_id}:nested-watch"
+    redis.watch(key)
+    redis.set(key, "changed")
+    result = redis.pipelined do |pipeline|
+      pipeline.multi do |transaction|
+        transaction.select(0)
+      end
+    end
+
+    assert_nil result.last
+    assert_equal 15, redis.selected_db,
+                 "an aborted nested transaction must not change the tracked database"
+    assert_equal 15, redis.dup.selected_db
+  ensure
+    redis&.del(key)
+    redis&.close
+  end
+
+  def test_selected_db_resets_after_reset
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(14)
+
+    assert_equal "RESET", redis.reset
+    assert_equal 0, redis.selected_db
+    assert_equal 0, redis.dup.selected_db
+
+    redis.pipelined { |pipeline| pipeline.select(14) }
+    results = redis.pipelined { |pipeline| pipeline.reset }
+    assert_equal ["RESET"], results
+    assert_equal 0, redis.selected_db,
+                 "RESET in a pipeline must restore DB 0"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_case_insensitive_symbol_selects
+    redis = _new_client(reconnect_attempts: 0)
+
+    redis.call(:SELECT, 14)
+    assert_equal 14, redis.selected_db
+
+    redis.SELECT(0)
+    assert_equal 0, redis.selected_db
+
+    redis.pipelined { |pipeline| pipeline.call(:SELECT, 14) }
+    assert_equal 14, redis.selected_db
+
+    redis.multi { |transaction| transaction.SELECT(0) }
+    assert_equal 0, redis.selected_db
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_select_after_error_in_a_pipeline
+    redis = _new_client(reconnect_attempts: 0)
+
+    assert_raises(Redis::CommandError) do
+      redis.pipelined do |pipeline|
+        pipeline.call("DOESNOTEXIST")
+        pipeline.select(14)
+      end
+    end
+    assert_equal 14, redis.selected_db,
+                 "a successful SELECT after a failing pipeline command must be tracked"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_select_after_error_in_a_transaction
+    redis = _new_client(reconnect_attempts: 0)
+    key = "selected-db:#{object_id}:transaction-error"
+    redis.set(key, "not-an-integer")
+
+    assert_raises(Redis::CommandError) do
+      redis.multi do |transaction|
+        transaction.incr(key)
+        transaction.select(14)
+      end
+    end
+    assert_equal 14, redis.selected_db,
+                 "a successful SELECT after a failing transaction command must be tracked"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_tracks_select_after_error_in_a_nested_transaction
+    redis = _new_client(reconnect_attempts: 0)
+    key = "selected-db:#{object_id}:nested-error"
+    redis.set(key, "not-an-integer")
+
+    assert_raises(Redis::CommandError) do
+      redis.pipelined do |pipeline|
+        pipeline.multi do |transaction|
+          transaction.incr(key)
+          transaction.select(14)
+        end
+      end
+    end
+    assert_equal 14, redis.selected_db,
+                 "a successful SELECT after a failing nested transaction command must be tracked"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
 end

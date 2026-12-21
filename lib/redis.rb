@@ -103,6 +103,7 @@ class Redis
     end
     @configured_db = configured_db.is_a?(Integer) ? configured_db : 0
     @selected_db = @configured_db
+    @selected_db_connection = physical_connection
   end
 
   # Run code without the client reconnecting
@@ -138,36 +139,54 @@ class Redis
   end
 
   def pipelined(exception: true)
-    connection = nil
     synchronize do |client|
-      # Collect results even when exception is true so successful commands before
-      # an error still resolve their futures; the futures raise the error.
-      client.pipelined(exception: false) do |raw_pipeline|
-        connection = PipelinedConnection.new(raw_pipeline, client: client, exception: exception)
-        yield connection
+      connection = nil
+      result = begin
+        # Collect results even when exception is true so all replies are applied to
+        # their futures and database tracking before the first error is raised.
+        client.pipelined(exception: false) do |raw_pipeline|
+          connection = PipelinedConnection.new(raw_pipeline, client: client, exception: exception)
+          yield connection
+        end
+      ensure
+        reset_selected_db_if_reconnected(client)
+        remember_selected_db(connection)
       end
+      raise connection.error if connection&.error
+
+      result
     end
   rescue ::RedisClient::Error => error
     # With sentinels, @client is a plain RedisClient that doesn't translate its own errors.
     Client.translate_error!(error)
-  ensure
-    # Run on error too: a pipeline can apply an earlier SELECT before a later command raises.
-    remember_selected_db(connection)
   end
 
-  # Commands::Transactions#multi yields the connection. Keep it so a SELECT
-  # queued in the transaction reaches #selected_db once the transaction runs.
+  # Keep the connection so a SELECT queued in the transaction reaches #selected_db
+  # before the monitor is released, including when one command in it fails.
   def multi
     connection = nil
-    begin
-      super do |raw_multi|
-        connection = raw_multi
-        yield raw_multi
+    raw_results = nil
+    synchronize do |client|
+      client.multi do |raw_transaction|
+        unless cluster_client? || !raw_transaction.respond_to?(:_coerce!)
+          original_coerce = raw_transaction.method(:_coerce!)
+          raw_transaction.define_singleton_method(:_coerce!) do |results|
+            raw_results = results
+            original_coerce.call(results)
+          end
+        end
+        connection = MultiConnection.new(raw_transaction, client: client)
+        yield connection
       end
     ensure
-      # An aborted transaction leaves the queued SELECT futures unset, so #db returns nil.
-      remember_selected_db(connection)
+      reset_selected_db_if_reconnected(client)
+      if connection
+        connection.settle_selections_from_results(raw_results) if raw_results.is_a?(Array)
+        remember_selected_db(connection)
+      end
     end
+  rescue ::RedisClient::Error => error
+    Client.translate_error!(error)
   end
 
   def id
@@ -205,12 +224,16 @@ class Redis
   end
 
   # The database this client's commands currently use. After the transport
-  # closes, the next command reconnects to the configured database, so report
-  # that instead of the SELECT on the previous socket.
+  # closes or replaces its physical connection, the next command starts on the
+  # configured database, so report that instead of a SELECT on the old socket.
   #
   # @return [Integer]
   def selected_db
-    @client.connected? ? @selected_db : @configured_db
+    return @configured_db if cluster_client?
+    return @configured_db unless @client.connected?
+    return @selected_db if @selected_db == @configured_db
+
+    @selected_db_connection.equal?(physical_connection) ? @selected_db : @configured_db
   end
 
   # HIMPORT overrides adding fieldset-loss recovery on top of the transport-pure methods in
@@ -297,52 +320,77 @@ class Redis
   # path means they fall back to RESP2 against pre-HELLO servers just like single commands do.
   def synchronize
     @monitor.synchronize do
-      reset_selected_db_if_disconnected
+      reset_selected_db_if_reconnected
       with_protocol_fallback do
         yield(@client)
       end
     end
   end
 
-  # A reconnect returns to the configured database, so a SELECT made on an
-  # earlier socket must not outlive it. Checked before each command, while the
-  # monitor is held, so #selected_db and #dup stay truthful after a close.
-  def reset_selected_db_if_disconnected
-    return if @selected_db == @configured_db
-    return unless @client.respond_to?(:connected?)
+  def cluster_client?
+    @options.key?(:nodes)
+  end
 
-    @selected_db = @configured_db unless @client.connected?
+  # The socket object owned by redis-client. It is replaced when the transport
+  # reconnects, so identity tells us whether a SELECT outlived its connection.
+  def physical_connection(client = @client)
+    return if cluster_client?
+    return unless client.instance_variable_defined?(:@raw_connection)
+
+    client.instance_variable_get(:@raw_connection)
+  end
+
+  # A reconnect returns to the configured database, so a SELECT made on an
+  # earlier socket must not outlive it. Also called after every command and batch
+  # so a transparent reconnect within a call resets the tracker while the
+  # monitor is still held.
+  def reset_selected_db_if_reconnected(client = @client)
+    return if cluster_client? || @selected_db == @configured_db
+
+    connected = client.respond_to?(:connected?) && client.connected?
+    current = physical_connection(client)
+    return if connected && @selected_db_connection.equal?(current)
+
+    @selected_db = @configured_db
+    @selected_db_connection = current
   rescue ::RedisClient::Error
     @selected_db = @configured_db
+    @selected_db_connection = physical_connection(client)
   end
 
-  # A SELECT changes the database on the connection, including raw
-  # `call("SELECT", n)`. Record it on the same path every command uses.
+  # A SELECT or RESET changes the database on the connection, including raw
+  # `call("SELECT", n)`, symbol command names, and `RESET` returning to DB 0.
   def track_database_selection(command)
-    return unless command.is_a?(Array) && command.size == 2
+    return if cluster_client? || !command.is_a?(Array)
 
-    name = command[0]
-    return unless name == :select || (name.is_a?(String) && name.casecmp?("select"))
+    name = command.first.to_s
+    if command.size == 2 && name.casecmp?("select")
+      record_selected_db(command[1])
+    elsif command.size == 1 && name.casecmp?("reset")
+      record_selected_db(0)
+    end
+  end
 
-    @selected_db = Integer(command[1])
+  def record_selected_db(db)
+    @selected_db = Integer(db)
+    @selected_db_connection = physical_connection
   rescue ArgumentError, TypeError
     nil
   end
 
-  # A pipeline or transaction can queue SELECT. Apply the last successful one
-  # after the whole batch returns, the same point the server applies it.
+  # A pipeline or transaction can queue SELECT or RESET. Apply the last successful
+  # one after the whole batch returns, the same point the server applies it.
   def remember_selected_db(connection)
     db = connection&.db
-    return if db.nil? || @options.key?(:nodes)
+    return if db.nil? || cluster_client?
 
-    @selected_db = Integer(db)
-  rescue ArgumentError, TypeError
-    nil
+    record_selected_db(db)
   end
 
   def send_command(command, &block)
     synchronize do |client|
       reply = client.call_v(command, &block)
+      reset_selected_db_if_reconnected(client)
       track_database_selection(command)
       reply
     end
@@ -352,7 +400,9 @@ class Redis
 
   def send_blocking_command(command, timeout, &block)
     synchronize do |client|
-      client.blocking_call_v(timeout, command, &block)
+      reply = client.blocking_call_v(timeout, command, &block)
+      reset_selected_db_if_reconnected(client)
+      reply
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)
