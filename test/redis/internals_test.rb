@@ -61,6 +61,46 @@ class TestInternals < Minitest::Test
     end
   end
 
+  def test_multi_falls_back_to_resp2_without_duplicating_commands
+    commands_seen = []
+    handler = lambda do |session|
+      while (line = session.gets)
+        argv = Array.new(line[1..-3].to_i) do
+          bytes = session.gets[1..-3].to_i
+          arg = session.read(bytes)
+          session.read(2)
+          arg
+        end
+        name = argv.first.to_s.upcase
+        commands_seen << name
+        case name
+        when "HELLO"
+          session.write("-ERR unknown command 'HELLO'\r\n")
+        when "MULTI"
+          session.write("+OK\r\n")
+        when "INCR"
+          session.write("+QUEUED\r\n")
+        when "EXEC"
+          session.write("*1\r\n:1\r\n")
+        else
+          session.write("+OK\r\n")
+        end
+      end
+    end
+    RedisMock.start_with_handler(handler) do |port|
+      redis = Redis.new(port: port, protocol: 3)
+
+      result = redis.multi { |transaction| transaction.incr("counter") }
+
+      assert_equal [1], result
+      assert_equal 1, commands_seen.count("INCR"),
+                   "the RESP3 fallback retry must rebuild staged transaction commands"
+      assert_equal 2, redis._client.protocol
+    ensure
+      redis&.close
+    end
+  end
+
   def test_inherit_socket_is_preserved_after_resp2_fallback
     # The fallback rebuilds @client; inherit_socket lives outside @options (it's applied via
     # inherit_socket!), so the rebuild must re-apply it or fork safety is silently lost after a

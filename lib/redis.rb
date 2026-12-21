@@ -184,8 +184,8 @@ class Redis
   def multi(&block)
     return multi_through_client(&block) if cluster_client?
 
-    staged_commands = MultiConnection::StagedPipeline.new
     synchronize do |client|
+      staged_commands = MultiConnection::StagedPipeline.new
       connection = MultiConnection.new(
         staged_commands,
         client: client,
