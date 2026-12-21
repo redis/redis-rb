@@ -953,6 +953,37 @@ class TestSelectedDb < Minitest::Test
     redis&.close
   end
 
+  def test_selected_db_discards_canceled_nested_pipeline_transaction_replies
+    redis = _new_client(reconnect_attempts: 0)
+    duplicate = nil
+    key = "selected-db:#{object_id}:nested-canceled"
+    redis.pipelined do |pipeline|
+      pipeline.multi do |transaction|
+        transaction.select(1)
+        transaction.reset
+        transaction.call("MULTI")
+        transaction.select(2)
+      end
+    end
+
+    assert_equal 2, redis.selected_db,
+                 "nested transaction EXEC replies must map only to surviving queued commands"
+    assert_equal 2, redis.dup.selected_db
+    redis.set(key, "value")
+    duplicate = redis.dup
+    assert_equal "value", duplicate.get(key),
+                 "the restarted nested transaction must have selected DB 2 before recording it"
+  ensure
+    begin
+      redis&.del(key)
+      duplicate&.del(key)
+    rescue StandardError
+      nil
+    end
+    duplicate&.close
+    redis&.close
+  end
+
   def test_selected_db_settles_before_raising_standalone_transaction_converter_error
     redis = _new_client(reconnect_attempts: 0)
     redis.select(14)

@@ -53,7 +53,7 @@ class Redis
     def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil,
                    connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil, order_state: nil,
                    defer_replies: false, deferred_replies: nil, standalone: false,
-                   command_index_state: nil)
+                   command_index_state: nil, transaction_queue: nil)
       @pipeline = pipeline
       @client = client
       @futures = futures
@@ -70,6 +70,7 @@ class Redis
       @executing_connection = nil
       @executing_connection_resolved = false
       @command_index_state = command_index_state || { next: 0 }
+      @transaction_queue = transaction_queue
     end
 
     include Commands
@@ -113,6 +114,7 @@ class Redis
 
     def multi
       transaction_selections = []
+      transaction_queue = []
       transaction_index_state = { next: 0 }
       transaction = MultiConnection.new(
         @pipeline,
@@ -127,6 +129,7 @@ class Redis
         deferred_replies: @deferred_replies,
         standalone: @standalone,
         command_index_state: transaction_index_state,
+        transaction_queue: transaction_queue,
         raw_transaction_reader: @raw_transaction_reader,
         raw_transaction_writer: @raw_transaction_writer
       )
@@ -134,20 +137,30 @@ class Redis
       size = @futures.size
       previous_selections = @selections
       previous_index_state = @command_index_state
+      previous_transaction_queue = @transaction_queue
       @selections = transaction_selections
       @command_index_state = transaction_index_state
+      @transaction_queue = transaction_queue
       begin
         yield transaction
       ensure
         @selections = previous_selections
         @command_index_state = previous_index_state
+        @transaction_queue = previous_transaction_queue
       end
+      multi_selections = []
       multi_future = MultiFuture.new(
-        @futures[size..-1], exception: @exception, selections: transaction_selections
+        @futures[size..-1], exception: @exception, selections: multi_selections
       )
       @selections.concat(transaction_selections)
       @pipeline.call_v([:exec]) do |result|
         selection_connection = executing_connection
+        transaction_queue.each_with_index do |selection, index|
+          next unless selection
+
+          selection.index = index
+          multi_selections << selection
+        end
         if @defer_replies
           multi_future.settle_selections(result, selection_connection)
           @deferred_replies << DeferredReply.new(result, multi_future, self, selection_connection, true)
@@ -184,7 +197,9 @@ class Redis
       future = Future.new(command, block, @exception)
       order = next_order
       selection = track_selection(command, next_command_index, order)
+      transaction_queue = @transaction_queue
       @pipeline.call_v(command) do |result|
+        track_transaction_queue(transaction_queue, command, result, selection)
         if @defer_replies
           prepare_reply(result, selection, command, internal, order)
           deferred = DeferredReply.new(result, future, self, nil, false, selection)
@@ -204,7 +219,9 @@ class Redis
       future = Future.new(command, block, @exception)
       order = next_order
       selection = track_selection(command, next_command_index, order)
+      transaction_queue = @transaction_queue
       @pipeline.blocking_call_v(timeout, command) do |result|
+        track_transaction_queue(transaction_queue, command, result, selection)
         if @defer_replies
           prepare_reply(result, selection, command, false, order)
           deferred = DeferredReply.new(result, future, self, nil, false, selection)
@@ -223,6 +240,21 @@ class Redis
       index = @command_index_state[:next]
       @command_index_state[:next] += 1
       index
+    end
+
+    def track_transaction_queue(queue, command, result, selection)
+      return unless queue && command.is_a?(Array)
+
+      name = command.first.to_s
+      if result == "QUEUED"
+        queue << selection
+      elsif result == "RESET" && name.casecmp?("reset")
+        queue.clear
+      elsif result == "OK" && (name.casecmp?("discard") || name.casecmp?("multi"))
+        queue.clear
+      elsif name.casecmp?("exec")
+        queue.clear
+      end
     end
 
     def next_order
