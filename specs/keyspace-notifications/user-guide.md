@@ -119,7 +119,7 @@ subscription loop yourself.
 ```ruby
 manager = redis.keyspace_notifications(error_handler: ->(e) { Rails.logger.warn(e) })
 
-manager.subscribe_keyevent("expired", db: 0) { |n| cache.delete(n.key) }
+manager.subscribe_keyevent("expired") { |n| cache.delete(n.key) }
 manager.subscribe_keyspace("user:*")         { |n| audit(n.key, n.event) }
 manager.subscribe_subkeyspace("session:*")   { |n| n.subkeys.each { |f| invalidate_field(n.key, f) } } # 8.8+
 manager.on_reconnect { cache.clear }  # events during the gap are lost — reconcile
@@ -169,9 +169,10 @@ Semantics worth knowing:
   `Redis::CommandError` to you directly and leaves no registration.)
 - Typed helpers (`subscribe_keyspace`, `subscribe_keyevent`, `subscribe_subkeyspace`,
   `subscribe_subkeyevent`, `subscribe_subkeyspaceitem`, `subscribe_subkeyspaceevent`) are
-  one-liners over `subscribe` + the channel builders (§5); `on_notification` sets a default handler;
-  `unsubscribe` (no args = all) stops delivery, and unsubscribing the last pattern parks the
-  thread until the next `subscribe`.
+  one-liners over `subscribe` + the channel builders (§5). They default `db:` to the client's
+  configured database (`db:` option or URL path); pass `db: 0` or `db: "*"` to override.
+  `on_notification` sets a default handler; `unsubscribe` (no args = all) stops delivery, and
+  unsubscribing the last pattern parks the thread until the next `subscribe`.
 
 ### Use with `connection_pool`
 

@@ -79,10 +79,33 @@ class TestKeyspaceNotificationsManager < Minitest::Test
     ]
     expected.each { |pattern| assert_includes manager.registered_patterns, pattern }
 
-    manager.subscribe_keyevent("override", db: 0)
-    manager.subscribe_subkeyspace("override", db: "*")
-    assert_includes manager.registered_patterns, CHANNELS.keyevent("override", db: 0)
-    assert_includes manager.registered_patterns, CHANNELS.subkeyspace("override", db: "*")
+    manager.subscribe_keyspace("zero", db: 0)
+    manager.subscribe_keyevent("zero", db: 0)
+    manager.subscribe_subkeyspace("zero", db: 0)
+    manager.subscribe_subkeyevent("zero", db: 0)
+    manager.subscribe_subkeyspaceitem("zero", "field", db: 0)
+    manager.subscribe_subkeyspaceevent("zero", "zero", db: 0)
+    manager.subscribe_keyspace("wild", db: "*")
+    manager.subscribe_keyevent("wild", db: "*")
+    manager.subscribe_subkeyspace("wild", db: "*")
+    manager.subscribe_subkeyevent("wild", db: "*")
+    manager.subscribe_subkeyspaceitem("wild", "field", db: "*")
+    manager.subscribe_subkeyspaceevent("wild", "wild", db: "*")
+    overrides = [
+      CHANNELS.keyspace("zero", db: 0),
+      CHANNELS.keyevent("zero", db: 0),
+      CHANNELS.subkeyspace("zero", db: 0),
+      CHANNELS.subkeyevent("zero", db: 0),
+      CHANNELS.subkeyspaceitem("zero", "field", db: 0),
+      CHANNELS.subkeyspaceevent("zero", "zero", db: 0),
+      CHANNELS.keyspace("wild", db: "*"),
+      CHANNELS.keyevent("wild", db: "*"),
+      CHANNELS.subkeyspace("wild", db: "*"),
+      CHANNELS.subkeyevent("wild", db: "*"),
+      CHANNELS.subkeyspaceitem("wild", "field", db: "*"),
+      CHANNELS.subkeyspaceevent("wild", "wild", db: "*")
+    ]
+    overrides.each { |pattern| assert_includes manager.registered_patterns, pattern }
   end
 
   def test_typed_subscription_defaults_to_url_database_without_connecting
@@ -90,19 +113,52 @@ class TestKeyspaceNotificationsManager < Minitest::Test
     manager = client.keyspace_notifications
     @managers << manager
 
-    assert_equal 7, manager.send(:db_for, nil)
-    assert_equal 0, manager.send(:db_for, 0)
-    assert_equal "*", manager.send(:db_for, "*")
+    patterns = capture_patterns(manager) do
+      manager.subscribe_keyspace("url:*")
+      manager.subscribe_keyevent("url", db: 0)
+      manager.subscribe_subkeyspace("url", db: "*")
+    end
+    assert_equal [
+      CHANNELS.keyspace("url:*", db: 7),
+      CHANNELS.keyevent("url", db: 0),
+      CHANNELS.subkeyspace("url", db: "*")
+    ], patterns
+    refute client.connected?
 
     sentinel_client = Redis.new(
-      name: "mymaster", sentinels: [{ host: "127.0.0.1", port: 1 }], db: 9, reconnect_attempts: 0
+      url: "redis://mymaster/9",
+      sentinels: [{ host: "127.0.0.1", port: 1 }],
+      timeout: TIMEOUT,
+      reconnect_attempts: 0
     )
     sentinel_manager = sentinel_client.keyspace_notifications
     @managers << sentinel_manager
-    assert_equal 9, sentinel_manager.send(:db_for, nil)
+    sentinel_patterns = capture_patterns(sentinel_manager) do
+      sentinel_manager.subscribe_keyevent("sentinel")
+    end
+    assert_equal [CHANNELS.keyevent("sentinel", db: 9)], sentinel_patterns
+    refute sentinel_client.connected?
   ensure
     sentinel_client&.close
     client&.close
+  end
+
+  def test_typed_subscription_defaults_to_zero_when_config_has_no_db
+    config = Object.new
+    client = Object.new
+    client.define_singleton_method(:config) { config }
+    redis = Object.new
+    redis.define_singleton_method(:_client) { client }
+    redis.define_singleton_method(:close) { nil }
+    manager = Redis::KeyspaceNotifications::Manager.new(redis: redis)
+
+    patterns = capture_patterns(manager) do
+      manager.subscribe_keyspace("fallback:*")
+    end
+
+    assert_equal [CHANNELS.keyspace("fallback:*", db: 0)], patterns
+  ensure
+    manager&.close
   end
 
   def test_pattern_subscription_receives_matching_channels
@@ -1300,6 +1356,16 @@ class TestKeyspaceNotificationsManager < Minitest::Test
   end
 
   private
+
+  def capture_patterns(manager)
+    patterns = []
+    manager.define_singleton_method(:subscribe) do |*values, **_options, &_block|
+      patterns.concat(values)
+      nil
+    end
+    yield
+    patterns
+  end
 
   def new_manager(**options)
     manager = r.keyspace_notifications(**options)
