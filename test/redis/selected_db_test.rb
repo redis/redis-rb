@@ -891,4 +891,51 @@ class TestSelectedDb < Minitest::Test
     duplicate&.close
     redis&.close
   end
+
+  def test_selected_db_snapshots_mutable_pipeline_select_argument
+    redis = _new_client(reconnect_attempts: 0)
+    duplicate = nil
+    key = "selected-db:#{object_id}:pipeline-select"
+    db = +"14"
+    result = redis.pipelined do |pipeline|
+      pipeline.select(db)
+      db.replace("0")
+    end
+
+    assert_equal ["OK"], result
+    assert_equal 14, redis.selected_db,
+                 "the tracked database must match the SELECT sent by the pipeline"
+    assert_equal 14, redis.dup.selected_db
+
+    redis.set(key, "value")
+    duplicate = redis.dup
+    assert_equal "value", duplicate.get(key),
+                 "the pipeline must have selected DB 14 before recording it"
+
+    db = +"0"
+    result = redis.pipelined do |pipeline|
+      pipeline.multi do |transaction|
+        transaction.select(db)
+        db.replace("14")
+      end
+    end
+
+    assert_equal ["OK", "QUEUED", ["OK"]], result
+    assert_equal 0, redis.selected_db,
+                 "the tracked database must match the nested transaction SELECT"
+    redis.set(key, "nested")
+    duplicate.close
+    duplicate = redis.dup
+    assert_equal "nested", duplicate.get(key),
+                 "the nested transaction must have selected DB 0 before recording it"
+  ensure
+    begin
+      redis&.del(key)
+      duplicate&.del(key)
+    rescue StandardError
+      nil
+    end
+    duplicate&.close
+    redis&.close
+  end
 end

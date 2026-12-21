@@ -144,6 +144,7 @@ class Redis
     end
 
     def send_command(command, internal: false, &block)
+      command = snapshot_command(command)
       future = Future.new(command, block, @exception)
       order = next_order
       selection = track_selection(command, next_command_index, order)
@@ -161,6 +162,7 @@ class Redis
     end
 
     def send_blocking_command(command, timeout, &block)
+      command = snapshot_command(command)
       future = Future.new(command, block, @exception)
       order = next_order
       selection = track_selection(command, next_command_index, order)
@@ -292,6 +294,12 @@ class Redis
       end
 
       selection
+    end
+
+    def snapshot_command(command)
+      return command unless command.is_a?(Array)
+
+      command.map { |arg| arg.is_a?(String) ? arg.dup : arg }
     end
 
     def snapshot_db_arg(db)
