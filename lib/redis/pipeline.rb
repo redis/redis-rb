@@ -52,7 +52,8 @@ class Redis
 
     def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil,
                    connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil, order_state: nil,
-                   defer_replies: false, deferred_replies: nil, standalone: false)
+                   defer_replies: false, deferred_replies: nil, standalone: false,
+                   command_index_state: nil)
       @pipeline = pipeline
       @client = client
       @futures = futures
@@ -68,7 +69,7 @@ class Redis
       @standalone = standalone
       @executing_connection = nil
       @executing_connection_resolved = false
-      @command_index = 0
+      @command_index_state = command_index_state || { next: 0 }
     end
 
     include Commands
@@ -112,6 +113,7 @@ class Redis
 
     def multi
       transaction_selections = []
+      transaction_index_state = { next: 0 }
       transaction = MultiConnection.new(
         @pipeline,
         @futures,
@@ -124,12 +126,22 @@ class Redis
         defer_replies: @defer_replies,
         deferred_replies: @deferred_replies,
         standalone: @standalone,
+        command_index_state: transaction_index_state,
         raw_transaction_reader: @raw_transaction_reader,
         raw_transaction_writer: @raw_transaction_writer
       )
       send_command([:multi], internal: true)
       size = @futures.size
-      yield transaction
+      previous_selections = @selections
+      previous_index_state = @command_index_state
+      @selections = transaction_selections
+      @command_index_state = transaction_index_state
+      begin
+        yield transaction
+      ensure
+        @selections = previous_selections
+        @command_index_state = previous_index_state
+      end
       multi_future = MultiFuture.new(
         @futures[size..-1], exception: @exception, selections: transaction_selections
       )
@@ -208,8 +220,8 @@ class Redis
     end
 
     def next_command_index
-      index = @command_index
-      @command_index += 1
+      index = @command_index_state[:next]
+      @command_index_state[:next] += 1
       index
     end
 
@@ -244,7 +256,7 @@ class Redis
       unless internal
         selection = handle_raw_transaction(command, result, selection, connection, order)
       end
-      settle_selection(selection, result, connection)
+      settle_selection(selection, result, connection) unless result == "QUEUED"
     end
 
     def complete_reply(result, future)

@@ -923,6 +923,36 @@ class TestSelectedDb < Minitest::Test
     redis&.close
   end
 
+  def test_selected_db_follows_select_queued_through_enclosing_pipeline_in_multi
+    redis = _new_client(reconnect_attempts: 0)
+    duplicate = nil
+    key = "selected-db:#{object_id}:pipeline-multi"
+    redis.pipelined do |pipeline|
+      pipeline.multi do |transaction|
+        transaction.set(key, "first")
+        transaction.set(key, "second")
+        pipeline.select(14)
+      end
+    end
+
+    assert_equal 14, redis.selected_db,
+                 "a SELECT queued through the enclosing pipeline must settle at EXEC"
+    assert_equal 14, redis.dup.selected_db
+    redis.set(key, "value")
+    duplicate = redis.dup
+    assert_equal "value", duplicate.get(key),
+                 "the mixed transaction must have selected DB 14 before recording it"
+  ensure
+    begin
+      redis&.del(key)
+      duplicate&.del(key)
+    rescue StandardError
+      nil
+    end
+    duplicate&.close
+    redis&.close
+  end
+
   def test_selected_db_settles_before_raising_standalone_transaction_converter_error
     redis = _new_client(reconnect_attempts: 0)
     redis.select(14)
