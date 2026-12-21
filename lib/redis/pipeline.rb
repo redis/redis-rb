@@ -4,8 +4,10 @@ require "delegate"
 
 class Redis
   class PipelinedConnection
-    Selection = Struct.new(:kind, :value, :index, :result, :settled) do
+    Selection = Struct.new(:kind, :value, :index, :result, :settled, :connection) do
       def settle(reply)
+        return if settled
+
         self.result = reply
         self.settled = true
       end
@@ -24,13 +26,16 @@ class Redis
       end
     end
 
-    def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil)
+    def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil,
+                   connection_proc: nil)
       @pipeline = pipeline
       @client = client
       @futures = futures
       @exception = exception
       @selections = selections || []
       @error_state = error_state || { error: nil }
+      @connection_proc = connection_proc
+      @raw_transaction = nil
       @command_index = 0
     end
 
@@ -44,19 +49,24 @@ class Redis
       yield self
     end
 
-    # Return the last queued database whose SELECT or RESET reply succeeded.
-    def db
+    # Return the last queued database selection whose SELECT or RESET reply succeeded.
+    def db_selection
       @selections.reverse_each do |selection|
-        return selection.value if selection.succeeded?
+        return selection if selection.succeeded?
       end
       nil
+    end
+
+    def db
+      db_selection&.value
     end
 
     def settle_selections_from_results(results)
       @selections.each do |selection|
         next if selection.index.nil? || selection.index >= results.size
+        next if selection.settled
 
-        selection.settle(results[selection.index])
+        settle_selection(selection, results[selection.index])
       end
     end
 
@@ -68,9 +78,10 @@ class Redis
         client: @client,
         exception: @exception,
         selections: transaction_selections,
-        error_state: @error_state
+        error_state: @error_state,
+        connection_proc: @connection_proc
       )
-      send_command([:multi])
+      send_command([:multi], internal: true)
       size = @futures.size
       yield transaction
       multi_future = MultiFuture.new(
@@ -79,7 +90,8 @@ class Redis
       @selections.concat(transaction_selections)
       @pipeline.call_v([:exec]) do |result|
         begin
-          returned = multi_future._set(result)
+          selection_connection = @connection_proc&.call
+          returned = multi_future._set(result, selection_connection)
         rescue StandardError => conversion_error
           record_error(conversion_error, force: true)
           returned = result
@@ -98,11 +110,11 @@ class Redis
       yield self
     end
 
-    def send_command(command, &block)
+    def send_command(command, internal: false, &block)
       future = Future.new(command, block, @exception)
       selection = track_selection(command, next_command_index)
       @pipeline.call_v(command) do |result|
-        handle_reply(result, future, selection)
+        handle_reply(result, future, selection, command, internal)
       end
       @futures << future
       future
@@ -112,7 +124,7 @@ class Redis
       future = Future.new(command, block, @exception)
       selection = track_selection(command, next_command_index)
       @pipeline.blocking_call_v(timeout, command) do |result|
-        handle_reply(result, future, selection)
+        handle_reply(result, future, selection, command, false)
       end
       @futures << future
       future
@@ -139,7 +151,8 @@ class Redis
       selection
     end
 
-    def handle_reply(result, future, selection)
+    def handle_reply(result, future, selection, command = nil, internal = false)
+      selection = handle_raw_transaction(command, result, selection) unless internal
       settle_selection(selection, result)
       if error
         result
@@ -157,8 +170,45 @@ class Redis
       end
     end
 
+    # Raw MULTI/EXEC commands in a pipeline queue replies without going through
+    # #multi. Defer queued selections until EXEC returns their results.
+    def handle_raw_transaction(command, result, selection)
+      return selection unless command.is_a?(Array)
+
+      name = command.first.to_s
+      if command.size == 1 && name.casecmp?("multi")
+        @raw_transaction = { position: 0, selections: [] } if result == "OK"
+        return selection
+      elsif command.size == 1 && name.casecmp?("discard")
+        @raw_transaction = nil if result == "OK"
+        return selection
+      elsif command.size == 1 && name.casecmp?("exec")
+        transaction = @raw_transaction
+        @raw_transaction = nil
+        if transaction && result.is_a?(::Array)
+          transaction[:selections].each do |position, queued_selection|
+            settle_selection(queued_selection, result[position])
+          end
+        end
+        return selection
+      end
+
+      if (transaction = @raw_transaction) && result == "QUEUED"
+        position = transaction[:position]
+        transaction[:position] += 1
+        transaction[:selections] << [position, selection] if selection
+        return nil
+      end
+
+      selection
+    end
+
     def settle_selection(selection, result)
-      selection&.settle(result)
+      return unless selection
+
+      was_settled = selection.settled
+      selection.settle(result)
+      selection.connection = @connection_proc&.call if !was_settled && selection.succeeded?
     end
 
     def record_error(error, force: false)
@@ -176,8 +226,12 @@ class Redis
     private
 
     # Replies inside MULTI are "QUEUED"; only the EXEC reply settles them.
-    def settle_selection(_selection, _result)
-      nil
+    def handle_reply(result, future, _selection, command = nil, internal = false)
+      super(result, future, nil, command, internal)
+    end
+
+    def handle_raw_transaction(_command, _result, selection)
+      selection
     end
 
     # Blocking commands inside transaction behave like non-blocking.
@@ -247,8 +301,8 @@ class Redis
       @error = nil
     end
 
-    def _set(replies)
-      settle_selections(replies)
+    def _set(replies, selection_connection = nil)
+      settle_selections(replies, selection_connection)
       if replies && !replies.is_a?(::StandardError)
         failed = false
         values = []
@@ -281,10 +335,13 @@ class Redis
 
     private
 
-    def settle_selections(replies)
+    def settle_selections(replies, selection_connection)
       @selections.each do |selection|
+        next if selection.settled
+
         reply = replies.is_a?(::Array) ? replies[selection.index] : replies
         selection.settle(reply)
+        selection.connection = selection_connection if selection.succeeded?
       end
     end
   end

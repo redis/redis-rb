@@ -103,6 +103,7 @@ class Redis
     end
     @configured_db = configured_db.is_a?(Integer) ? configured_db : 0
     @selected_db = @configured_db
+    @selected_db_generation = 0
     @selected_db_connection = physical_connection
     @raw_transaction = nil
   end
@@ -143,16 +144,23 @@ class Redis
   def pipelined(exception: true)
     synchronize do |client|
       connection = nil
+      generation_before = @selected_db_generation
       result = begin
         # Collect results even when exception is true so all replies are applied to
         # their futures and database tracking before the first error is raised.
         client.pipelined(exception: false) do |raw_pipeline|
-          connection = PipelinedConnection.new(raw_pipeline, client: client, exception: exception)
+          connection = PipelinedConnection.new(
+            raw_pipeline,
+            client: client,
+            exception: exception,
+            connection_proc: -> { physical_connection(client) }
+          )
           yield connection
+          generation_before = @selected_db_generation
         end
       ensure
         reset_selected_db_if_reconnected(client)
-        remember_selected_db(connection)
+        remember_selected_db(connection, client, generation_before)
       end
       raise connection.error if connection&.error
 
@@ -168,24 +176,41 @@ class Redis
   def multi
     connection = nil
     raw_results = nil
+    selections_settled = false
+    generation_before = @selected_db_generation
+    settle_selections = lambda do |results|
+      next unless connection && results.is_a?(::Array) && !cluster_client?
+
+      connection.settle_selections_from_results(results)
+      db = connection.db
+      record_selected_db(db) unless db.nil?
+    end
     synchronize do |client|
       client.multi do |raw_transaction|
         unless cluster_client? || !raw_transaction.respond_to?(:_coerce!)
           original_coerce = raw_transaction.method(:_coerce!)
           raw_transaction.define_singleton_method(:_coerce!) do |results|
             raw_results = results
+            unless selections_settled
+              settle_selections.call(results)
+              selections_settled = true
+            end
             original_coerce.call(results)
           end
         end
-        connection = MultiConnection.new(raw_transaction, client: client)
+        connection = MultiConnection.new(
+          raw_transaction,
+          client: client,
+          connection_proc: -> { physical_connection(client) }
+        )
         yield connection
+        generation_before = @selected_db_generation
       end
     ensure
-      reset_selected_db_if_reconnected(client)
-      if connection
-        connection.settle_selections_from_results(raw_results) if raw_results.is_a?(Array)
-        remember_selected_db(connection)
+      if connection && !selections_settled && @selected_db_generation == generation_before
+        settle_selections.call(raw_results)
       end
+      reset_selected_db_if_reconnected(client)
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)
@@ -435,30 +460,43 @@ class Redis
   def record_selected_db(db)
     @selected_db = Integer(db)
     @selected_db_connection = physical_connection
+    @selected_db_generation += 1
   rescue ArgumentError, TypeError
     nil
   end
 
   # A pipeline or transaction can queue SELECT or RESET. Apply the last successful
-  # one after the whole batch returns, the same point the server applies it.
-  def remember_selected_db(connection)
-    db = connection&.db
-    return if db.nil? || cluster_client?
+  # one after the whole batch returns, unless a reentrant reply converter changed
+  # the database later. The connection captured with that selection must still be
+  # the active one; a reconnect returns to the configured database.
+  def remember_selected_db(connection, client, generation)
+    return if cluster_client? || !connection || @selected_db_generation != generation
 
-    record_selected_db(db)
+    selection = connection.db_selection
+    return unless selection
+
+    connected = client.respond_to?(:connected?) && client.connected?
+    current = physical_connection(client)
+    return unless connected && selection.connection.equal?(current)
+
+    record_selected_db(selection.value)
   end
 
   def send_command(command, &block)
     synchronize do |client|
-      reply = begin
-        client.call_v(command)
-      rescue StandardError
-        @raw_transaction = nil
-        raise
+      if cluster_client?
+        client.call_v(command, &block)
+      else
+        reply = begin
+          client.call_v(command)
+        rescue StandardError
+          @raw_transaction = nil
+          raise
+        end
+        reset_selected_db_if_reconnected(client)
+        track_database_selection(command, reply)
+        block ? block.call(reply) : reply
       end
-      reset_selected_db_if_reconnected(client)
-      track_database_selection(command, reply)
-      block ? block.call(reply) : reply
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)
@@ -466,9 +504,19 @@ class Redis
 
   def send_blocking_command(command, timeout, &block)
     synchronize do |client|
-      reply = client.blocking_call_v(timeout, command)
-      reset_selected_db_if_reconnected(client)
-      block ? block.call(reply) : reply
+      if cluster_client?
+        client.blocking_call_v(timeout, command, &block)
+      else
+        reply = begin
+          client.blocking_call_v(timeout, command)
+        rescue StandardError
+          @raw_transaction = nil
+          raise
+        end
+        reset_selected_db_if_reconnected(client)
+        track_database_selection(command, reply)
+        block ? block.call(reply) : reply
+      end
     end
   rescue ::RedisClient::Error => error
     Client.translate_error!(error)

@@ -443,4 +443,99 @@ class TestSelectedDb < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_selected_db_tracks_raw_transaction_selects_in_a_pipeline
+    redis = _new_client(reconnect_attempts: 0)
+    results = redis.pipelined do |pipeline|
+      pipeline.call("MULTI")
+      pipeline.select(14)
+      pipeline.call("EXEC")
+    end
+
+    assert_equal ["OK", "QUEUED", ["OK"]], results
+    assert_equal 14, redis.selected_db,
+                 "a SELECT executed by a pipelined raw EXEC must be tracked"
+    assert_equal 14, redis.dup.selected_db
+
+    redis.pipelined do |pipeline|
+      pipeline.call("MULTI")
+      pipeline.select(0)
+      pipeline.call("DISCARD")
+    end
+    assert_equal 14, redis.selected_db,
+                 "a SELECT discarded by a pipelined raw transaction must not be tracked"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_counts_blocking_commands_in_raw_transaction_positions
+    redis = _new_client(reconnect_attempts: 0)
+    key = "selected-db:#{object_id}:blocking-position"
+    redis.del(key)
+
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.blpop(key, timeout: 1)
+    assert_equal "QUEUED", redis.select(14)
+    assert_equal [nil, "OK"], redis.call("EXEC")
+    assert_equal 14, redis.selected_db,
+                 "a queued blocking command must count before SELECT in the EXEC reply"
+    assert_equal 14, redis.dup.selected_db
+
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.blpop(key, timeout: 1)
+    assert_equal "QUEUED", redis.select(15)
+    assert_equal [nil, "OK"], redis.call("EXEC")
+    assert_equal 15, redis.selected_db
+
+    redis.pipelined do |pipeline|
+      pipeline.call("MULTI")
+      pipeline.blpop(key, timeout: 1)
+      pipeline.select(0)
+      pipeline.call("EXEC")
+    end
+    assert_equal 0, redis.selected_db,
+                 "a pipelined blocking command must count before SELECT in the EXEC reply"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.del(key)
+    redis&.close
+  end
+
+  def test_selected_db_keeps_reentrant_reply_converter_selections
+    redis = _new_client(reconnect_attempts: 0)
+
+    redis.pipelined do |pipeline|
+      pipeline.call("SELECT", 14) { redis.select(0) }
+    end
+    assert_equal 0, redis.selected_db,
+                 "a reentrant SELECT from a pipeline converter must win over the pipeline SELECT"
+    assert_equal 0, redis.dup.selected_db
+
+    redis.pipelined do |pipeline|
+      pipeline.call("SELECT", 14) { redis.select(0) }
+      pipeline.select(15)
+    end
+    assert_equal 0, redis.selected_db,
+                 "a later pipeline reply must not overwrite a reentrant SELECT made after the batch executed"
+    assert_equal 0, redis.dup.selected_db
+
+    redis.multi do |transaction|
+      transaction.call("SELECT", 14) { redis.select(15) }
+    end
+    assert_equal 15, redis.selected_db,
+                 "a reentrant SELECT from a transaction converter must win over the transaction SELECT"
+    assert_equal 15, redis.dup.selected_db
+
+    redis.pipelined do |pipeline|
+      pipeline.multi do |transaction|
+        transaction.call("SELECT", 14) { redis.select(0) }
+      end
+    end
+    assert_equal 0, redis.selected_db,
+                 "a reentrant SELECT from a nested transaction converter must win"
+    assert_equal 0, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
 end
