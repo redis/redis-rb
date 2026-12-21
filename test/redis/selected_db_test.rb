@@ -708,4 +708,37 @@ class TestSelectedDb < Minitest::Test
   ensure
     redis&.close
   end
+
+  def test_selected_db_preserves_raw_transaction_after_non_aborting_error
+    redis = _new_client(reconnect_attempts: 0)
+
+    redis.call("MULTI")
+    assert_equal "QUEUED", redis.select(14)
+    assert_raises(Redis::CommandError) do
+      redis.call("MULTI")
+    end
+    assert_equal ["OK"], redis.call("EXEC")
+    assert_equal 14, redis.selected_db,
+                 "a rejected nested MULTI must not clear the active raw transaction"
+    assert_equal 14, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
+
+  def test_selected_db_stages_raw_transaction_before_running_reply_converters
+    redis = _new_client(reconnect_attempts: 0)
+    redis.select(0)
+    redis.call("MULTI")
+
+    redis.pipelined do |pipeline|
+      pipeline.call("PING") { redis.call("EXEC") }
+      pipeline.select(1)
+    end
+
+    assert_equal 1, redis.selected_db,
+                 "a converter's EXEC must see the SELECT queued later in the same pipeline"
+    assert_equal 1, redis.dup.selected_db
+  ensure
+    redis&.close
+  end
 end

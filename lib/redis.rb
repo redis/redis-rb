@@ -148,18 +148,20 @@ class Redis
       result = begin
         # Collect results even when exception is true so all replies are applied to
         # their futures and database tracking before the first error is raised.
-        client.pipelined(exception: false) do |raw_pipeline|
+        raw_result = client.pipelined(exception: false) do |raw_pipeline|
           connection = PipelinedConnection.new(
             raw_pipeline,
             client: client,
             exception: exception,
             connection_proc: -> { physical_connection(client) },
             raw_transaction_reader: -> { @raw_transaction },
-            raw_transaction_writer: ->(transaction) { @raw_transaction = transaction }
+            raw_transaction_writer: ->(transaction) { @raw_transaction = transaction },
+            defer_replies: true
           )
           yield connection
           generation_before = @selected_db_generation
         end
+        connection ? connection.finish_replies : raw_result
       ensure
         reset_selected_db_if_reconnected(client)
         remember_selected_db(connection, client, generation_before)
@@ -492,7 +494,7 @@ class Redis
         reply = begin
           client.call_v(command)
         rescue StandardError
-          @raw_transaction = nil
+          track_database_selection(command, nil)
           raise
         end
         reset_selected_db_if_reconnected(client)
@@ -512,7 +514,7 @@ class Redis
         reply = begin
           client.blocking_call_v(timeout, command)
         rescue StandardError
-          @raw_transaction = nil
+          track_database_selection(command, nil)
           raise
         end
         reset_selected_db_if_reconnected(client)

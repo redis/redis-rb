@@ -26,8 +26,11 @@ class Redis
       end
     end
 
+    DeferredReply = Struct.new(:result, :future, :connection, :selection_connection, :exec)
+
     def initialize(pipeline, futures = [], client: pipeline, exception: true, selections: nil, error_state: nil,
-                   connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil, order_state: nil)
+                   connection_proc: nil, raw_transaction_reader: nil, raw_transaction_writer: nil, order_state: nil,
+                   defer_replies: false, deferred_replies: nil)
       @pipeline = pipeline
       @client = client
       @futures = futures
@@ -38,6 +41,8 @@ class Redis
       @raw_transaction_reader = raw_transaction_reader
       @raw_transaction_writer = raw_transaction_writer
       @order_state = order_state || { next: 0 }
+      @defer_replies = defer_replies
+      @deferred_replies = deferred_replies || []
       @executing_connection = nil
       @executing_connection_resolved = false
       @command_index = 0
@@ -72,6 +77,16 @@ class Redis
       end
     end
 
+    def finish_replies
+      @deferred_replies.map do |deferred|
+        if deferred.exec
+          complete_multi_reply(deferred)
+        else
+          deferred.connection.send(:complete_reply, deferred.result, deferred.future)
+        end
+      end
+    end
+
     def multi
       transaction_selections = []
       transaction = MultiConnection.new(
@@ -82,7 +97,9 @@ class Redis
         selections: transaction_selections,
         error_state: @error_state,
         connection_proc: @connection_proc,
-        order_state: @order_state
+        order_state: @order_state,
+        defer_replies: @defer_replies,
+        deferred_replies: @deferred_replies
       )
       send_command([:multi], internal: true)
       size = @futures.size
@@ -92,21 +109,27 @@ class Redis
       )
       @selections.concat(transaction_selections)
       @pipeline.call_v([:exec]) do |result|
-        begin
-          selection_connection = executing_connection
-          if error
-            multi_future.settle_selections(result, selection_connection)
+        selection_connection = executing_connection
+        if @defer_replies
+          multi_future.settle_selections(result, selection_connection)
+          @deferred_replies << DeferredReply.new(result, multi_future, self, selection_connection, true)
+          result
+        else
+          begin
+            if error
+              multi_future.settle_selections(result, selection_connection)
+              returned = result
+            else
+              returned = multi_future._set(result, selection_connection)
+            end
+          rescue StandardError => conversion_error
+            record_error(conversion_error, force: true)
             returned = result
           else
-            returned = multi_future._set(result, selection_connection)
+            record_error(multi_future.error) if multi_future.error
           end
-        rescue StandardError => conversion_error
-          record_error(conversion_error, force: true)
-          returned = result
-        else
-          record_error(multi_future.error) if multi_future.error
+          returned
         end
-        returned
       end
       @futures << multi_future
       multi_future
@@ -123,7 +146,13 @@ class Redis
       order = next_order
       selection = track_selection(command, next_command_index, order)
       @pipeline.call_v(command) do |result|
-        handle_reply(result, future, selection, command, internal, order)
+        if @defer_replies
+          prepare_reply(result, selection, command, internal, order)
+          @deferred_replies << DeferredReply.new(result, future, self, nil, false)
+          result
+        else
+          handle_reply(result, future, selection, command, internal, order)
+        end
       end
       @futures << future
       future
@@ -134,7 +163,13 @@ class Redis
       order = next_order
       selection = track_selection(command, next_command_index, order)
       @pipeline.blocking_call_v(timeout, command) do |result|
-        handle_reply(result, future, selection, command, false, order)
+        if @defer_replies
+          prepare_reply(result, selection, command, false, order)
+          @deferred_replies << DeferredReply.new(result, future, self, nil, false)
+          result
+        else
+          handle_reply(result, future, selection, command, false, order)
+        end
       end
       @futures << future
       future
@@ -168,11 +203,19 @@ class Redis
     end
 
     def handle_reply(result, future, selection, command = nil, internal = false, order = nil)
+      prepare_reply(result, selection, command, internal, order)
+      complete_reply(result, future)
+    end
+
+    def prepare_reply(result, selection, command, internal, order)
       connection = executing_connection
       unless internal
         selection = handle_raw_transaction(command, result, selection, connection, order)
       end
       settle_selection(selection, result, connection)
+    end
+
+    def complete_reply(result, future)
       if error
         result
       elsif @exception && result.is_a?(::StandardError)
@@ -187,6 +230,21 @@ class Redis
           result
         end
       end
+    end
+
+    def complete_multi_reply(deferred)
+      return deferred.result if error
+
+      result = deferred.result
+      begin
+        returned = deferred.future._set(result, deferred.selection_connection)
+      rescue StandardError => conversion_error
+        record_error(conversion_error, force: true)
+        returned = result
+      else
+        record_error(deferred.future.error) if deferred.future.error
+      end
+      returned
     end
 
     # Raw MULTI/EXEC commands queue replies without going through #multi. The
@@ -290,12 +348,8 @@ class Redis
     private
 
     # Replies inside MULTI are "QUEUED"; only the EXEC reply settles them.
-    def handle_reply(result, future, _selection, command = nil, internal = false, order = nil)
-      super(result, future, nil, command, internal, order)
-    end
-
-    def handle_raw_transaction(_command, _result, selection, _connection = nil, _order = nil)
-      selection
+    def prepare_reply(_result, _selection, _command, _internal, _order)
+      nil
     end
 
     # Blocking commands inside transaction behave like non-blocking.
