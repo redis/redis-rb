@@ -682,6 +682,65 @@ class TestAuthReconnect < Minitest::Test
     end
   end
 
+  def test_block_multi_auth_after_error_remembers_last_successful_auth
+    target_version "6.0.0" do
+      admin = _new_client
+      first_username = "auth-reconnect-multi-first-#{object_id}"
+      second_username = "auth-reconnect-multi-second-#{object_id}"
+      password = "auth-reconnect-password"
+      [first_username, second_username].each do |username|
+        admin.acl("SETUSER", username, "reset", "on", ">#{password}", "~*", "+@all")
+      end
+      redis = _new_client(username: first_username, password: password, reconnect_attempts: 0)
+      redis.set("auth-reconnect:multi-non-integer", "value")
+      first = failed = last = nil
+
+      begin
+        assert_raises(Redis::CommandError) do
+          redis.multi do |transaction|
+            first = transaction.auth(first_username, password)
+            failed = transaction.incr("auth-reconnect:multi-non-integer")
+            last = transaction.auth(second_username, password)
+          end
+        end
+
+        assert_equal "OK", first.value
+        assert_raises(Redis::FutureNotReady) { failed.value }
+        assert_raises(Redis::FutureNotReady) { last.value }
+        assert_equal second_username, redis.call("ACL", "WHOAMI")
+
+        redis._client.close
+        assert_equal second_username, redis.call("ACL", "WHOAMI")
+      ensure
+        redis&.close
+        admin&.acl("DELUSER", first_username, second_username)
+        admin&.close
+      end
+    end
+  end
+
+  def test_raw_symbol_auth_and_select_are_remembered
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:symbol-selected-db"
+        redis = _new_client(db: 0, reconnect_attempts: 0)
+        assert_equal "OK", redis.call(:SELECT, 14)
+        assert_equal "OK", redis.call(:AUTH, username, password)
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+        admin.select(14)
+        assert_equal "value", admin.get(key)
+      ensure
+        admin.select(14)
+        admin.del(key)
+        admin.select(0)
+        admin.del(key)
+        redis&.close
+      end
+    end
+  end
+
   private
 
   def fork_auth_result(redis, key)

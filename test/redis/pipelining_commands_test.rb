@@ -98,6 +98,19 @@ class TestPipeliningCommands < Minitest::Test
     assert_raises(Redis::FutureNotReady) { @second.value }
   end
 
+  def test_successful_futures_before_a_pipeline_error_resolve
+    first = nil
+
+    assert_raises(Redis::CommandError) do
+      r.pipelined do |p|
+        first = p.set("foo", "bar")
+        p.call("doesnt_exist")
+      end
+    end
+
+    assert_equal "OK", first.value
+  end
+
   def test_assignment_of_results_inside_the_block_without_raising_exception
     r.pipelined(exception: false) do |p|
       @first = p.doesnt_exist

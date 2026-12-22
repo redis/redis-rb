@@ -21,24 +21,38 @@ class Redis
       # @see #watch
       # @see #unwatch
       def multi
-        synchronize do |client|
-          connection = nil
-          begin
-            client.multi do |raw_transaction|
-              connection = MultiConnection.new(
-                raw_transaction,
-                client: client,
-                tracker: ->(command, reply) { track_command(command, reply) }
-              )
-              yield connection
+        client = nil
+        synchronize do |current_client|
+          client = current_client
+          recorder = MultiCommandRecorder.new
+          futures = []
+          connection = MultiConnection.new(recorder, futures, client: current_client, deferred: true)
+          yield connection
+
+          if futures.empty?
+            []
+          else
+            raw_results = current_client.pipelined(exception: false) do |raw_pipeline|
+              raw_pipeline.call_v([:multi])
+              recorder.commands.each { |command| raw_pipeline.call_v(command) }
+              raw_pipeline.call_v([:exec])
             end
-          ensure
-            connection&.apply_tracked_state
+            track_command([:multi], raw_results[0])
+            futures.each_with_index do |future, index|
+              track_command(future._command, raw_results[index + 1])
+            end
+            exec_reply = raw_results.last
+            track_command([:exec], exec_reply)
+            if (error = raw_results.find { |result| result.is_a?(::RedisClient::Error) })
+              raise error
+            end
+
+            resolve_transaction_results(futures, exec_reply)
           end
         end
       rescue ::RedisClient::Error => error
         # With sentinels, the client is a plain RedisClient that doesn't translate its own errors.
-        Client.translate_error!(error)
+        translate_redis_error!(client, error)
       end
 
       # Watch the given keys to determine execution of the MULTI/EXEC block.
@@ -124,6 +138,23 @@ class Redis
       # @see #exec
       def discard
         send_command([:discard])
+      end
+
+      private
+
+      def resolve_transaction_results(futures, replies)
+        raise replies if replies.is_a?(::StandardError)
+        return replies unless replies.is_a?(Array)
+
+        replies.each_with_index do |reply, index|
+          future = futures[index]
+          if reply.is_a?(::RedisClient::Error)
+            reply._set_command(future._command) if future && reply.respond_to?(:_set_command)
+            raise reply
+          end
+          replies[index] = future._set(reply) if future
+        end
+        replies
       end
     end
   end

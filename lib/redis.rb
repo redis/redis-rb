@@ -146,9 +146,6 @@ class Redis
         yield connection
       end
       connection&.apply_tracked_state(raw_results)
-      if exception && (error = raw_results.find { |result| result.is_a?(::RedisClient::Error) })
-        translate_redis_error!(current_client, error)
-      end
       connection ? connection.coerce_results(raw_results) : raw_results
     end
   rescue ::RedisClient::Error => error
@@ -374,10 +371,7 @@ class Redis
   end
 
   def track_database_selection(command)
-    return unless command.is_a?(Array) && command.size == 2
-
-    name = command[0]
-    return unless name == :select || (name.is_a?(String) && name.casecmp?("select"))
+    return unless command.is_a?(Array) && command.size == 2 && command_name(command) == "select"
 
     @selected_db = Integer(command[1])
     if @remembered_auth
@@ -394,10 +388,7 @@ class Redis
   # existing config instead of replacing the client, so the live socket keeps
   # its selected database, WATCH, and transaction state.
   def remember_auth(command)
-    return unless command.is_a?(Array) && (command.size == 2 || command.size == 3)
-
-    name = command[0]
-    return unless name == :auth || (name.is_a?(String) && name.casecmp?("auth"))
+    return unless command.is_a?(Array) && (command.size == 2 || command.size == 3) && command_name(command) == "auth"
 
     username, password = command.size == 3 ? [command[1], command[2]] : [nil, command[1]]
     username = username&.to_s

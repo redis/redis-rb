@@ -62,7 +62,13 @@ class Redis
     def coerce_results(raw_results)
       raw_results.each_with_index.map do |result, index|
         future = @futures[index]
-        future ? future._set(result) : result
+        if future
+          future._set(result)
+        elsif result.is_a?(::StandardError) && @exception
+          raise result
+        else
+          result
+        end
       end
     end
 
@@ -98,6 +104,18 @@ class Redis
       end
       @futures << future
       future
+    end
+  end
+
+  class MultiCommandRecorder
+    attr_reader :commands
+
+    def initialize
+      @commands = []
+    end
+
+    def call_v(command)
+      @commands << command
     end
   end
 
