@@ -771,6 +771,31 @@ module Lint
       assert_equal 5, r.zunionstore('{1}baz', %w[{1}foo {1}bar])
     end
 
+    def test_zunionstore_accepts_splatted_keys
+      r.zadd('{1}foo', [[1, 'a'], [2, 'b']])
+      r.zadd('{1}bar', [[2, 'b'], [3, 'c']])
+
+      assert_equal 3, r.zunionstore('{1}baz', '{1}foo', '{1}bar')
+      assert_equal %w[a c b], r.zrange('{1}baz', 0, -1)
+      assert_equal 3, r.zunionstore('{1}baz', '{1}foo', '{1}bar', weights: [1, 2])
+      assert_equal 6.0, r.zscore('{1}baz', 'b')
+      assert_equal 3, r.zunionstore('{1}baz', '{1}foo', '{1}bar', weights: [1, 2], aggregate: :max)
+      assert_equal 4.0, r.zscore('{1}baz', 'b')
+
+      # The array form must keep working.
+      assert_equal 3, r.zunionstore('{1}baz', ['{1}foo', '{1}bar'])
+
+      r.zadd('{1}baz2', [[3, 'b'], [4, 'c']])
+      r.zadd('{1}baz3', [[5, 'b'], [6, 'd']])
+
+      assert_equal 4, r.zunionstore('{1}sum', '{1}foo', '{1}baz2', '{1}baz3')
+      assert_equal 10.0, r.zscore('{1}sum', 'b')
+      assert_equal 4, r.zunionstore('{1}max', '{1}foo', '{1}baz2', '{1}baz3', aggregate: :max)
+      assert_equal 5.0, r.zscore('{1}max', 'b')
+      assert_equal 4, r.zunionstore('{1}min', '{1}foo', '{1}baz2', '{1}baz3', aggregate: :min)
+      assert_equal 2.0, r.zscore('{1}min', 'b')
+    end
+
     # The COUNT aggregator (Redis 8.8) scores each member by the number of
     # input sets it appears in. `aggregate:` is passed through to the server
     # verbatim, so no client-side changes gate these.
@@ -894,6 +919,22 @@ module Lint
       end
     end
 
+    def test_zdiffstore_accepts_splatted_keys
+      target_version("6.2") do
+        r.zadd('{1}foo', [[1, 'a'], [2, 'b']])
+        r.zadd('{1}bar', [[2, 'b'], [3, 'c']])
+
+        assert_equal 1, r.zdiffstore('{1}baz', '{1}foo', '{1}bar')
+        assert_equal %w[a], r.zrange('{1}baz', 0, -1)
+
+        r.zadd('{1}baz2', [[3, 'b'], [4, 'c']])
+        r.zadd('{1}baz3', [[5, 'b'], [6, 'd']])
+
+        assert_equal 1, r.zdiffstore('{1}baz', '{1}foo', '{1}baz2', '{1}baz3')
+        assert_equal %w[a], r.zrange('{1}baz', 0, -1)
+      end
+    end
+
     def test_zinter
       target_version("6.2") do
         r.zadd 'foo', 1, 's1'
@@ -999,6 +1040,21 @@ module Lint
       r.zadd '{1}foo', %w[0 s1 1 s2 2 s3]
       r.zadd '{1}bar', %w[0 s3 1 s4 2 s5]
       assert_equal 1, r.zinterstore('{1}baz', %w[{1}foo {1}bar], weights: [2.0, 3.0])
+    end
+
+    def test_zinterstore_accepts_splatted_keys
+      r.zadd('{1}foo', [[1, 'a'], [2, 'b']])
+      r.zadd('{1}bar', [[2, 'b'], [3, 'c']])
+
+      assert_equal 1, r.zinterstore('{1}baz', '{1}foo', '{1}bar')
+      assert_equal %w[b], r.zrange('{1}baz', 0, -1)
+
+      r.zadd('{1}baz2', [[3, 'b'], [4, 'c']])
+      r.zadd('{1}baz3', [[5, 'b'], [6, 'd']])
+
+      assert_equal 1, r.zinterstore('{1}baz', '{1}foo', '{1}baz2', '{1}baz3')
+      assert_equal %w[b], r.zrange('{1}baz', 0, -1)
+      assert_equal 10.0, r.zscore('{1}baz', 'b')
     end
 
     def test_zscan
