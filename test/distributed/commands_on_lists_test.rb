@@ -6,19 +6,6 @@ class TestDistributedCommandsOnLists < Minitest::Test
   include Helper::Distributed
   include Lint::Lists
 
-  def test_lpos
-    key = "{lpos}:lpos"
-    r.rpush(key, %w[a b a])
-
-    assert_equal 0, r.lpos(key, "a")
-    assert_equal 2, r.lpos(key, "a", rank: 2)
-    assert_equal [0, 2], r.lpos(key, "a", count: 0)
-    assert_equal 2, r.lpos(key, "a", rank: 2, maxlen: 3)
-    assert_nil r.lpos(key, "missing")
-  ensure
-    r.del(key)
-  end
-
   def test_lmove
     target_version "6.2" do
       assert_raises Redis::Distributed::CannotDistribute do
