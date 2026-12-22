@@ -332,30 +332,30 @@ class Redis
 
       # Watch every event happening to keys matching +key+.
       # @param key [String] key name or glob pattern
-      # @param db [Integer, String] database index or "*"
-      def subscribe_keyspace(key = "*", db: 0, &handler)
-        subscribe(Channels.keyspace(key, db: db), handler: handler)
+      # @param db [Integer, String, nil] database index or "*" (default: the client's configured database)
+      def subscribe_keyspace(key = "*", db: nil, &handler)
+        subscribe(Channels.keyspace(key, db: db_for(db)), handler: handler)
       end
 
       # Watch every key receiving events matching +event+.
       # @param event [String] event name (e.g. "expired") or glob pattern
-      # @param db [Integer, String] database index or "*"
-      def subscribe_keyevent(event = "*", db: 0, &handler)
-        subscribe(Channels.keyevent(event, db: db), handler: handler)
+      # @param db [Integer, String, nil] database index or "*" (default: the client's configured database)
+      def subscribe_keyevent(event = "*", db: nil, &handler)
+        subscribe(Channels.keyevent(event, db: db_for(db)), handler: handler)
       end
 
       # Watch subkey-level events on keys matching +key+ (Redis 8.8+, flag `S`).
       # @param key [String] key name or glob pattern
-      # @param db [Integer, String] database index or "*"
-      def subscribe_subkeyspace(key = "*", db: 0, &handler)
-        subscribe(Channels.subkeyspace(key, db: db), handler: handler)
+      # @param db [Integer, String, nil] database index or "*" (default: the client's configured database)
+      def subscribe_subkeyspace(key = "*", db: nil, &handler)
+        subscribe(Channels.subkeyspace(key, db: db_for(db)), handler: handler)
       end
 
       # Watch subkey-level events matching +event+ (Redis 8.8+, flag `T`).
       # @param event [String] event name (e.g. "hdel") or glob pattern
-      # @param db [Integer, String] database index or "*"
-      def subscribe_subkeyevent(event = "*", db: 0, &handler)
-        subscribe(Channels.subkeyevent(event, db: db), handler: handler)
+      # @param db [Integer, String, nil] database index or "*" (default: the client's configured database)
+      def subscribe_subkeyevent(event = "*", db: nil, &handler)
+        subscribe(Channels.subkeyevent(event, db: db_for(db)), handler: handler)
       end
 
       # Watch events on one exact key + subkey pair (Redis 8.8+, flag `I`).
@@ -364,17 +364,17 @@ class Redis
       # its documented glob behavior.
       # @param key [String] key name (must not contain "\n")
       # @param subkey [String] subkey (e.g. hash field) or glob pattern
-      # @param db [Integer, String] database index or "*"
-      def subscribe_subkeyspaceitem(key, subkey = "*", db: 0, &handler)
-        subscribe(Channels.subkeyspaceitem(Channels.glob_escape(key), subkey, db: db), handler: handler)
+      # @param db [Integer, String, nil] database index or "*" (default: the client's configured database)
+      def subscribe_subkeyspaceitem(key, subkey = "*", db: nil, &handler)
+        subscribe(Channels.subkeyspaceitem(Channels.glob_escape(key), subkey, db: db_for(db)), handler: handler)
       end
 
       # Watch subkeys affected by +event+ on keys matching +key+ (Redis 8.8+, flag `V`).
       # @param event [String] event name or glob pattern
       # @param key [String] key name or glob pattern
-      # @param db [Integer, String] database index or "*"
-      def subscribe_subkeyspaceevent(event = "*", key = "*", db: 0, &handler)
-        subscribe(Channels.subkeyspaceevent(event, key, db: db), handler: handler)
+      # @param db [Integer, String, nil] database index or "*" (default: the client's configured database)
+      def subscribe_subkeyspaceevent(event = "*", key = "*", db: nil, &handler)
+        subscribe(Channels.subkeyspaceevent(event, key, db: db_for(db)), handler: handler)
       end
 
       # @!endgroup
@@ -472,6 +472,16 @@ class Redis
       alias stop close
 
       private
+
+      def db_for(db)
+        return db unless db.nil?
+
+        configured_db
+      end
+
+      def configured_db
+        @redis._client.config.db
+      end
 
       def listening?
         @thread&.alive? || false

@@ -562,6 +562,10 @@ manager.on_reconnect { cache.clear } # delivery is fire-and-forget; reconcile af
 manager.close
 ```
 
+Typed subscription helpers default to the database configured on the client
+(`db:` option or URL path). Pass `db:` to select another database, or `db: "*"`
+to match every database.
+
 Channel builders (`Redis::KeyspaceNotifications::Channels`) and a binary-safe
 parser (`Redis::KeyspaceNotifications::Parser.parse(channel, payload)`) are
 also usable directly with the plain `subscribe`/`psubscribe` API.

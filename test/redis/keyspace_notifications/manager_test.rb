@@ -60,6 +60,89 @@ class TestKeyspaceNotificationsManager < Minitest::Test
     assert_equal "doomed", notification.key
   end
 
+  def test_typed_subscription_defaults_to_configured_database
+    manager = new_manager
+    manager.subscribe_keyspace("default:*")
+    manager.subscribe_keyevent("expired")
+    manager.subscribe_subkeyspace("default:hash")
+    manager.subscribe_subkeyevent("hdel")
+    manager.subscribe_subkeyspaceitem("default:hash", "field")
+    manager.subscribe_subkeyspaceevent("hset", "default:*")
+
+    expected = [
+      CHANNELS.keyspace("default:*", db: DB),
+      CHANNELS.keyevent("expired", db: DB),
+      CHANNELS.subkeyspace("default:hash", db: DB),
+      CHANNELS.subkeyevent("hdel", db: DB),
+      CHANNELS.subkeyspaceitem("default:hash", "field", db: DB),
+      CHANNELS.subkeyspaceevent("hset", "default:*", db: DB)
+    ]
+    expected.each { |pattern| assert_includes manager.registered_patterns, pattern }
+
+    manager.subscribe_keyspace("zero", db: 0)
+    manager.subscribe_keyevent("zero", db: 0)
+    manager.subscribe_subkeyspace("zero", db: 0)
+    manager.subscribe_subkeyevent("zero", db: 0)
+    manager.subscribe_subkeyspaceitem("zero", "field", db: 0)
+    manager.subscribe_subkeyspaceevent("zero", "zero", db: 0)
+    manager.subscribe_keyspace("wild", db: "*")
+    manager.subscribe_keyevent("wild", db: "*")
+    manager.subscribe_subkeyspace("wild", db: "*")
+    manager.subscribe_subkeyevent("wild", db: "*")
+    manager.subscribe_subkeyspaceitem("wild", "field", db: "*")
+    manager.subscribe_subkeyspaceevent("wild", "wild", db: "*")
+    overrides = [
+      CHANNELS.keyspace("zero", db: 0),
+      CHANNELS.keyevent("zero", db: 0),
+      CHANNELS.subkeyspace("zero", db: 0),
+      CHANNELS.subkeyevent("zero", db: 0),
+      CHANNELS.subkeyspaceitem("zero", "field", db: 0),
+      CHANNELS.subkeyspaceevent("zero", "zero", db: 0),
+      CHANNELS.keyspace("wild", db: "*"),
+      CHANNELS.keyevent("wild", db: "*"),
+      CHANNELS.subkeyspace("wild", db: "*"),
+      CHANNELS.subkeyevent("wild", db: "*"),
+      CHANNELS.subkeyspaceitem("wild", "field", db: "*"),
+      CHANNELS.subkeyspaceevent("wild", "wild", db: "*")
+    ]
+    overrides.each { |pattern| assert_includes manager.registered_patterns, pattern }
+  end
+
+  def test_typed_subscription_defaults_to_url_database_without_connecting
+    client = Redis.new(url: "redis://localhost:#{PORT}/7", timeout: TIMEOUT, reconnect_attempts: 0)
+    manager = client.keyspace_notifications
+    @managers << manager
+
+    patterns = capture_patterns(manager) do
+      manager.subscribe_keyspace("url:*")
+      manager.subscribe_keyevent("url", db: 0)
+      manager.subscribe_subkeyspace("url", db: "*")
+    end
+    assert_equal [
+      CHANNELS.keyspace("url:*", db: 7),
+      CHANNELS.keyevent("url", db: 0),
+      CHANNELS.subkeyspace("url", db: "*")
+    ], patterns
+    refute client.connected?
+
+    sentinel_client = Redis.new(
+      url: "redis://mymaster/9",
+      sentinels: [{ host: "127.0.0.1", port: 1 }],
+      timeout: TIMEOUT,
+      reconnect_attempts: 0
+    )
+    sentinel_manager = sentinel_client.keyspace_notifications
+    @managers << sentinel_manager
+    sentinel_patterns = capture_patterns(sentinel_manager) do
+      sentinel_manager.subscribe_keyevent("sentinel")
+    end
+    assert_equal [CHANNELS.keyevent("sentinel", db: 9)], sentinel_patterns
+    refute sentinel_client.connected?
+  ensure
+    sentinel_client&.close
+    client&.close
+  end
+
   def test_pattern_subscription_receives_matching_channels
     queue = Queue.new
     manager = new_manager
@@ -1255,6 +1338,16 @@ class TestKeyspaceNotificationsManager < Minitest::Test
   end
 
   private
+
+  def capture_patterns(manager)
+    patterns = []
+    manager.define_singleton_method(:subscribe) do |*values, **_options, &_block|
+      patterns.concat(values)
+      nil
+    end
+    yield
+    patterns
+  end
 
   def new_manager(**options)
     manager = r.keyspace_notifications(**options)
