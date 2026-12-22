@@ -480,10 +480,7 @@ class Redis
       end
 
       def configured_db
-        client = @redis._client if @redis.respond_to?(:_client)
-        config = client.config if client.respond_to?(:config)
-        db = config.db if config.respond_to?(:db)
-        db.nil? ? 0 : db
+        @redis._client.config.db
       end
 
       def listening?

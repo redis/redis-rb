@@ -143,24 +143,6 @@ class TestKeyspaceNotificationsManager < Minitest::Test
     client&.close
   end
 
-  def test_typed_subscription_defaults_to_zero_when_config_has_no_db
-    config = Object.new
-    client = Object.new
-    client.define_singleton_method(:config) { config }
-    redis = Object.new
-    redis.define_singleton_method(:_client) { client }
-    redis.define_singleton_method(:close) { nil }
-    manager = Redis::KeyspaceNotifications::Manager.new(redis: redis)
-
-    patterns = capture_patterns(manager) do
-      manager.subscribe_keyspace("fallback:*")
-    end
-
-    assert_equal [CHANNELS.keyspace("fallback:*", db: 0)], patterns
-  ensure
-    manager&.close
-  end
-
   def test_pattern_subscription_receives_matching_channels
     queue = Queue.new
     manager = new_manager
