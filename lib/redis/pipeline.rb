@@ -6,12 +6,14 @@ class Redis
   class PipelinedConnection
     attr_accessor :db
 
-    def initialize(pipeline, futures = [], client: pipeline, exception: true, tracker: nil)
+    def initialize(pipeline, futures = [], client: pipeline, exception: true, tracker: nil, deferred: false)
       @pipeline = pipeline
       @client = client
       @futures = futures
       @exception = exception
       @tracker = tracker
+      @deferred = deferred
+      @raw_replies = []
     end
 
     include Commands
@@ -22,25 +24,45 @@ class Redis
 
     def multi
       transaction = MultiConnection.new(
-        @pipeline, @futures, client: @client, exception: @exception, tracker: @tracker
+        @pipeline, @futures,
+        client: @client, exception: @exception, tracker: @tracker, deferred: @deferred
       )
       send_command([:multi])
       size = @futures.size
       yield transaction
       multi_future = MultiFuture.new(@futures[size..-1])
-      @pipeline.call_v([:exec]) do |result|
-        multi_future._set(result)
+      if @deferred
+        @pipeline.call_v([:exec])
+      else
+        @pipeline.call_v([:exec]) do |result|
+          @raw_replies << [[:exec], result]
+          multi_future._set(result)
+        end
       end
       @futures << multi_future
       multi_future
     end
 
-    def apply_tracked_state
+    def apply_tracked_state(raw_results = nil)
       return unless @tracker
 
-      @futures.each do |future|
-        result = future._result
-        @tracker.call(future._command, result) if result == "OK"
+      if raw_results
+        @futures.each_with_index do |future, index|
+          break if index >= raw_results.length
+
+          @tracker.call(future._command, raw_results[index])
+        end
+      else
+        @raw_replies.each do |command, result|
+          @tracker.call(command, result)
+        end
+      end
+    end
+
+    def coerce_results(raw_results)
+      raw_results.each_with_index.map do |result, index|
+        future = @futures[index]
+        future ? future._set(result) : result
       end
     end
 
@@ -52,8 +74,13 @@ class Redis
 
     def send_command(command, &block)
       future = Future.new(command, block, @exception)
-      @pipeline.call_v(command) do |result|
-        future._set(result)
+      if @deferred
+        @pipeline.call_v(command)
+      else
+        @pipeline.call_v(command) do |result|
+          @raw_replies << [command, result]
+          future._set(result)
+        end
       end
       @futures << future
       future
@@ -61,8 +88,13 @@ class Redis
 
     def send_blocking_command(command, timeout, &block)
       future = Future.new(command, block, @exception)
-      @pipeline.blocking_call_v(timeout, command) do |result|
-        future._set(result)
+      if @deferred
+        @pipeline.blocking_call_v(timeout, command)
+      else
+        @pipeline.blocking_call_v(timeout, command) do |result|
+          @raw_replies << [command, result]
+          future._set(result)
+        end
       end
       @futures << future
       future

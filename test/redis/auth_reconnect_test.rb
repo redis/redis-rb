@@ -520,6 +520,168 @@ class TestAuthReconnect < Minitest::Test
     end
   end
 
+  def test_reconnect_before_auth_refreshes_selected_database
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:reconnect-db"
+        redis = _new_client(db: 0, username: username, password: password, reconnect_attempts: 0)
+        assert_equal "OK", redis.select(1)
+        redis.close
+        assert_equal "OK", redis.auth(username, password)
+
+        assert_equal "OK", redis.set(key, "live")
+        admin.select(0)
+        assert_equal "live", admin.get(key)
+        admin.select(1)
+        assert_nil admin.get(key)
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "after")
+        admin.select(0)
+        assert_equal "after", admin.get(key)
+        admin.select(1)
+        assert_nil admin.get(key)
+      ensure
+        admin.select(1)
+        admin.del(key)
+        admin.select(0)
+        admin.del(key)
+        redis&.close
+      end
+    end
+  end
+
+  def test_discarded_select_in_raw_transaction_is_not_remembered
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:raw-discard-select"
+        redis = _new_client(db: 0, username: username, password: password, reconnect_attempts: 0)
+        assert_equal "OK", redis.auth(username, password)
+        assert_equal "OK", redis.call("MULTI")
+        assert_equal "QUEUED", redis.select(14)
+        assert_equal "OK", redis.call("DISCARD")
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+        admin.select(0)
+        assert_equal "value", admin.get(key)
+      ensure
+        admin.select(14)
+        admin.del(key)
+        admin.select(0)
+        admin.del(key)
+        redis&.close
+      end
+    end
+  end
+
+  def test_queued_coerced_replies_do_not_shift_state_command_indices
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:queued-coerced"
+        set_key = "auth-reconnect:queued-coerced-set"
+        redis = _new_client(db: 0, reconnect_attempts: 0)
+        assert_equal "OK", redis.call("MULTI")
+        assert_equal true, redis.sadd?(set_key, "value")
+        assert_equal "QUEUED", redis.select(14)
+        assert_equal "QUEUED", redis.auth(username, password)
+        assert_equal [1, "OK", "OK"], redis.call("EXEC")
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+        admin.select(14)
+        assert_equal "value", admin.get(key)
+        admin.select(0)
+        assert_nil admin.get(key)
+      ensure
+        admin.select(14)
+        admin.del(key)
+        admin.del(set_key)
+        admin.select(0)
+        admin.del(key)
+        admin.del(set_key)
+        redis&.close
+      end
+    end
+  end
+
+  def test_queued_blocking_command_does_not_shift_state_command_indices
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:queued-blocking"
+        redis = _new_client(db: 0, reconnect_attempts: 0)
+        assert_equal "OK", redis.call("MULTI")
+        assert_equal "QUEUED", redis.blpop("auth-reconnect:missing-list", 0)
+        assert_equal "QUEUED", redis.select(14)
+        assert_equal "QUEUED", redis.auth(username, password)
+        assert_equal [nil, "OK", "OK"], redis.call("EXEC")
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+        admin.select(14)
+        assert_equal "value", admin.get(key)
+      ensure
+        admin.select(14)
+        admin.del(key)
+        admin.select(0)
+        admin.del(key)
+        redis&.close
+      end
+    end
+  end
+
+  def test_auth_after_pipeline_error_survives_a_reconnect
+    target_version "6.0.0" do
+      with_acl do |username, password|
+        redis = _new_client(reconnect_attempts: 0)
+        assert_raises(Redis::CommandError) do
+          redis.pipelined do |pipeline|
+            pipeline.call("doesnt_exist")
+            pipeline.auth(username, password)
+          end
+        end
+
+        redis._client.close
+        assert_equal "PONG", redis.ping
+        assert_raises(Redis::PermissionError) { redis.set("auth-reconnect:pipeline-error", "value") }
+      ensure
+        redis&.close
+      end
+    end
+  end
+
+  def test_raw_transaction_in_pipeline_remembers_auth_and_select
+    target_version "6.0.0" do
+      with_auth_user do |admin, username, password|
+        key = "auth-reconnect:pipeline-raw-transaction"
+        set_key = "auth-reconnect:pipeline-raw-set"
+        redis = _new_client(db: 0, reconnect_attempts: 0)
+        result = redis.pipelined do |pipeline|
+          pipeline.call("MULTI")
+          pipeline.sadd?(set_key, "value")
+          pipeline.select(14)
+          pipeline.auth(username, password)
+          pipeline.call("EXEC")
+        end
+        assert_equal "OK", result[0]
+        assert_equal [1, "OK", "OK"], result.last
+
+        redis._client.close
+        assert_equal "OK", redis.set(key, "value")
+        admin.select(14)
+        assert_equal "value", admin.get(key)
+      ensure
+        admin.select(14)
+        admin.del(key)
+        admin.del(set_key)
+        admin.select(0)
+        admin.del(key)
+        admin.del(set_key)
+        redis&.close
+      end
+    end
+  end
+
   private
 
   def fork_auth_result(redis, key)

@@ -91,10 +91,11 @@ class Redis
     @subscription_client = nil
 
     @client = build_client
-    @selected_db = initial_database
+    @selected_db = configured_database
     @remembered_auth = false
     @queued_transaction_commands = nil
     @queued_transaction_count = 0
+    @tracked_connection = nil
   end
 
   # Run code without the client reconnecting
@@ -130,25 +131,29 @@ class Redis
   end
 
   def pipelined(exception: true)
-    synchronize do |client|
+    client = nil
+    synchronize do |current_client|
+      client = current_client
       connection = nil
-      begin
-        client.pipelined(exception: exception) do |raw_pipeline|
-          connection = PipelinedConnection.new(
-            raw_pipeline,
-            client: client,
-            exception: exception,
-            tracker: ->(command, reply) { track_command(command, reply) }
-          )
-          yield connection
-        end
-      ensure
-        connection&.apply_tracked_state
+      raw_results = current_client.pipelined(exception: false) do |raw_pipeline|
+        connection = PipelinedConnection.new(
+          raw_pipeline,
+          client: current_client,
+          exception: exception,
+          tracker: ->(command, reply) { track_command(command, reply) },
+          deferred: true
+        )
+        yield connection
       end
+      connection&.apply_tracked_state(raw_results)
+      if exception && (error = raw_results.find { |result| result.is_a?(::RedisClient::Error) })
+        translate_redis_error!(current_client, error)
+      end
+      connection ? connection.coerce_results(raw_results) : raw_results
     end
   rescue ::RedisClient::Error => error
     # With sentinels, @client is a plain RedisClient that doesn't translate its own errors.
-    Client.translate_error!(error)
+    translate_redis_error!(client, error)
   end
 
   def id
@@ -272,22 +277,57 @@ class Redis
 
   def send_command(command, &block)
     synchronize do |client|
-      reply = client.call_v(command, &block)
-      track_command(command, reply)
-      reply
+      raw_reply = nil
+      result = client.call_v(command) do |reply|
+        raw_reply = reply
+        block ? block.call(reply) : reply
+      end
+      track_command(command, raw_reply)
+      result
     end
   rescue ::RedisClient::Error => error
+    clear_raw_transaction_state(command)
     Client.translate_error!(error)
   end
 
-  def initial_database
+  def configured_database
     config = @client.config if @client.respond_to?(:config)
     Integer(config.respond_to?(:db) ? config.db : 0)
   rescue ArgumentError, TypeError
     0
   end
 
+  def translate_redis_error!(client, error)
+    raise error if Client.resp3_unsupported?(error)
+
+    if client && defined?(::Redis::Cluster::Client) && client.is_a?(::Redis::Cluster::Client)
+      ::Redis::Cluster::Client.translate_error!(error)
+    else
+      Client.translate_error!(error)
+    end
+  end
+
+  def refresh_connection_state
+    return unless @client.instance_variable_defined?(:@raw_connection)
+
+    connection = @client.instance_variable_get(:@raw_connection)
+    return if connection.equal?(@tracked_connection)
+
+    @tracked_connection = connection
+    @selected_db = configured_database
+    @queued_transaction_commands = nil
+    @queued_transaction_count = 0
+  end
+
+  def clear_raw_transaction_state(command)
+    return unless %w[multi exec discard].include?(command_name(command))
+
+    @queued_transaction_commands = nil
+    @queued_transaction_count = 0
+  end
+
   def track_command(command, reply)
+    refresh_connection_state
     track_raw_transaction(command, reply)
     return unless reply == "OK"
 
@@ -377,13 +417,21 @@ class Redis
     # Configs without mutable auth fields, such as cluster, keep the rebuild path.
     @client.close
     @client = build_client
+    @tracked_connection = nil
   end
 
   def send_blocking_command(command, timeout, &block)
     synchronize do |client|
-      client.blocking_call_v(timeout, command, &block)
+      raw_reply = nil
+      result = client.blocking_call_v(timeout, command) do |reply|
+        raw_reply = reply
+        block ? block.call(reply) : reply
+      end
+      track_command(command, raw_reply)
+      result
     end
   rescue ::RedisClient::Error => error
+    clear_raw_transaction_state(command)
     Client.translate_error!(error)
   end
 

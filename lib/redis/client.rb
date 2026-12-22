@@ -43,7 +43,7 @@ class Redis
       # configs this does not support (cluster).
       def update_config_auth!(config, username, password, db = nil)
         return false unless config.instance_variable_defined?(:@username) &&
-          config.instance_variable_defined?(:@password)
+                            config.instance_variable_defined?(:@password)
 
         config.instance_variable_set(:@username, username)
         config.instance_variable_set(:@password, password && ->(_) { password })
