@@ -2,6 +2,24 @@
 
 module Lint
   module Lists
+    def test_lpos
+      key = "{1}lpos"
+      target_version "6.0.6" do
+        r.rpush(key, %w[a b a c a])
+
+        assert_equal 0, r.lpos(key, "a")
+        assert_equal 2, r.lpos(key, "a", rank: 2)
+        assert_equal [0, 2, 4], r.lpos(key, "a", count: 0)
+        assert_equal [0, 2], r.lpos(key, "a", count: 2)
+        assert_nil r.lpos(key, "missing")
+        assert_equal [], r.lpos(key, "missing", count: 0)
+        assert_equal 4, r.lpos(key, "a", rank: -1)
+        assert_equal 2, r.lpos(key, "a", rank: 2, maxlen: 3)
+      end
+    ensure
+      r.del(key) if defined?(r) && r
+    end
+
     def test_lmove
       target_version "6.2" do
         r.lpush("foo", "s1")
