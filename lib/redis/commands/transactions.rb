@@ -20,34 +20,14 @@ class Redis
       #
       # @see #watch
       # @see #unwatch
-      def multi
+      def multi(&block)
         client = nil
         synchronize do |current_client|
           client = current_client
-          recorder = MultiCommandRecorder.new
-          futures = []
-          connection = MultiConnection.new(recorder, futures, client: current_client, deferred: true)
-          yield connection
-
-          if futures.empty?
-            []
+          if cluster_client?(current_client)
+            multi_with_driver(current_client, &block)
           else
-            raw_results = current_client.pipelined(exception: false) do |raw_pipeline|
-              raw_pipeline.call_v([:multi])
-              recorder.commands.each { |command| raw_pipeline.call_v(command) }
-              raw_pipeline.call_v([:exec])
-            end
-            track_command([:multi], raw_results[0])
-            futures.each_with_index do |future, index|
-              track_command(future._command, raw_results[index + 1])
-            end
-            exec_reply = raw_results.last
-            track_command([:exec], exec_reply)
-            if (error = raw_results.find { |result| result.is_a?(::RedisClient::Error) })
-              raise error
-            end
-
-            resolve_transaction_results(futures, exec_reply)
+            multi_with_deferred_pipeline(current_client, &block)
           end
         end
       rescue ::RedisClient::Error => error
@@ -141,6 +121,50 @@ class Redis
       end
 
       private
+
+      def multi_with_driver(current_client)
+        connection = nil
+        begin
+          current_client.multi do |raw_transaction|
+            connection = MultiConnection.new(
+              raw_transaction,
+              client: current_client,
+              tracker: ->(command, reply) { track_command(command, reply) }
+            )
+            yield connection
+          end
+        ensure
+          connection&.apply_tracked_state
+        end
+      end
+
+      def multi_with_deferred_pipeline(current_client)
+        recorder = MultiCommandRecorder.new
+        futures = []
+        connection = MultiConnection.new(recorder, futures, client: current_client, deferred: true)
+        yield connection
+
+        if futures.empty?
+          []
+        else
+          raw_results = current_client.pipelined(exception: false) do |raw_pipeline|
+            raw_pipeline.call_v([:multi])
+            recorder.commands.each { |command| raw_pipeline.call_v(command) }
+            raw_pipeline.call_v([:exec])
+          end
+          track_command([:multi], raw_results[0])
+          futures.each_with_index do |future, index|
+            track_command(future._command, raw_results[index + 1])
+          end
+          exec_reply = raw_results.last
+          track_command([:exec], exec_reply)
+          if (error = raw_results.find { |result| result.is_a?(::RedisClient::Error) })
+            raise error
+          end
+
+          resolve_transaction_results(futures, exec_reply)
+        end
+      end
 
       def resolve_transaction_results(futures, replies)
         raise replies if replies.is_a?(::StandardError)

@@ -297,11 +297,15 @@ class Redis
   def translate_redis_error!(client, error)
     raise error if Client.resp3_unsupported?(error)
 
-    if client && defined?(::Redis::Cluster::Client) && client.is_a?(::Redis::Cluster::Client)
+    if cluster_client?(client)
       ::Redis::Cluster::Client.translate_error!(error)
     else
       Client.translate_error!(error)
     end
+  end
+
+  def cluster_client?(client)
+    client && defined?(::Redis::Cluster::Client) && client.is_a?(::Redis::Cluster::Client)
   end
 
   def refresh_connection_state
