@@ -259,7 +259,12 @@ class Redis
 
     # What the attempt hook notes about the operation running on the current fiber.
     class Operation
-      attr_reader :internal, :pending, :config, :peer
+      attr_reader :owner, :internal, :pending, :config, :peer
+
+      # @param owner [Object] the client the operation runs on
+      def initialize(owner)
+        @owner = owner
+      end
 
       # A network attempt starts: whatever failed before it was retried.
       def attempt(config, peer)
@@ -283,28 +288,33 @@ class Redis
     # The operation hook, prepended onto Redis: one operation per command, pipeline or transaction.
     module OperationHook
       def pipelined(exception: true, &block)
-        Observability.operation(@options.dig(:custom, MARKER)) { super(exception: exception, &block) }
+        Observability.operation(self, @options.dig(:custom, MARKER)) { super(exception: exception, &block) }
       end
 
       def multi(&block)
-        Observability.operation(@options.dig(:custom, MARKER)) { super(&block) }
+        Observability.operation(self, @options.dig(:custom, MARKER)) { super(&block) }
+      end
+
+      # One operation around the fieldset recovery, so the error it recovers from is internal.
+      def himport_set(key, fieldset_name, *values)
+        Observability.operation(self, @options.dig(:custom, MARKER)) { super }
       end
 
       private
 
       def send_command(command, &block)
-        Observability.operation(@options.dig(:custom, MARKER)) { super(command, &block) }
+        Observability.operation(self, @options.dig(:custom, MARKER)) { super(command, &block) }
       end
 
       def send_blocking_command(command, timeout, &block)
-        Observability.operation(@options.dig(:custom, MARKER)) { super(command, timeout, &block) }
+        Observability.operation(self, @options.dig(:custom, MARKER)) { super(command, timeout, &block) }
       end
     end
 
     # A cluster `watch` yields this adapter, whose `multi` never passes through Redis#multi.
     module TransactionAdapterHook
       def multi(&block)
-        Observability.operation(@client.config.client_config.dig(:custom, MARKER)) { super(&block) }
+        Observability.operation(@client, @client.config.client_config.dig(:custom, MARKER)) { super(&block) }
       end
     end
 
@@ -412,6 +422,7 @@ class Redis
     OPERATION_KEY = :redis_rb_otel_operation
 
     @recorder = nil
+    @hooks_installed = false
 
     class << self
       # nil in a non-main Ractor, which cannot read it: clients there are not measured.
@@ -438,12 +449,15 @@ class Redis
       # Runs the block as one operation of a client with the given custom attributes.
       #
       # @api private
-      def operation(client_attributes)
+      def operation(owner, client_attributes)
         recorder = self.recorder
         return yield unless recorder
 
         outer = Thread.current[OPERATION_KEY]
-        operation = Thread.current[OPERATION_KEY] = Operation.new
+        # Started inside an operation of the same client: part of that operation.
+        return yield if outer && outer.owner.equal?(owner)
+
+        operation = Thread.current[OPERATION_KEY] = Operation.new(owner)
         begin
           yield
         rescue StandardError => error
@@ -488,15 +502,23 @@ class Redis
         @recorder = nil
       end
 
-      private
-
-      # Idempotent, and repeated on every enabling `init` so that a cluster gem loaded in between
-      # is covered.
+      # Idempotent. Called by the first enabling `init`, and again by the cluster gem when it is
+      # loaded after that, for its transaction adapter.
+      #
+      # @api private
       def install_hooks
         ::RedisClient.register(Middleware)
         ::Redis.prepend(OperationHook)
         ::Redis::Cluster::TransactionAdapter.prepend(TransactionAdapterHook) if defined?(::Redis::Cluster::TransactionAdapter)
+        @hooks_installed = true
       end
+
+      # @api private
+      def hooks_installed?
+        @hooks_installed
+      end
+
+      private
 
       def resolve_meter_provider(config)
         begin

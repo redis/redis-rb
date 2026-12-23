@@ -130,6 +130,37 @@ class TestObservabilityMetrics < Minitest::Test
     assert_equal 2, errors("error.type" => "Redis::WrongTypeError").sum(&:value)
   end
 
+  def test_error_of_a_command_sent_inside_a_pipeline_block_is_counted_once
+    start_metrics
+    r.set("string", "value")
+
+    assert_raises(Redis::WrongTypeError) { r.pipelined { r.lpush("string", 1) } }
+
+    assert_equal 1, errors.sum(&:value)
+  end
+
+  def test_recovered_himport_fieldset_loss_is_an_internal_error
+    start_metrics
+    sets = 0
+    handler = lambda do |*args|
+      next "+OK" if args.first == "PREPARE"
+
+      sets += 1
+      sets == 1 ? "-ERR no such fieldset" : "+OK"
+    end
+
+    redis_mock(himport: handler) do |redis|
+      redis.himport_prepare("fs", %w[f1])
+      assert_equal "OK", redis.himport_set("k", "fs", %w[v])
+    end
+
+    assert_equal 1, errors.sum(&:value)
+    point = errors.first
+    assert_equal true, point.attributes["redis.client.errors.internal"]
+    assert_equal 1, point.attributes["redis.client.operation.retry_attempts"]
+    assert_equal "ERR", point.attributes["db.response.status_code"]
+  end
+
   def test_errors_returned_as_values_are_not_counted
     start_metrics
     r.set("string", "value")
