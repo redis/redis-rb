@@ -620,6 +620,53 @@ for wire formats, threading/lifecycle semantics and the full API, and
 `examples/keyspace_notifications.rb` for a runnable demo. `Redis::Distributed`
 is not supported.
 
+## OpenTelemetry metrics
+
+redis-rb can record [OpenTelemetry](https://opentelemetry.io) metrics natively. It is opt-in:
+nothing is loaded by `require "redis"`, and nothing is recorded until the application calls
+`Redis::Observability.init` with metrics enabled.
+
+redis-rb records; the application exports. It builds the meter provider, with the reader and
+exporter of its choice, and enables metrics once at startup:
+
+```ruby
+require "opentelemetry-metrics-sdk"
+require "opentelemetry-exporter-otlp-metrics"
+require "redis/observability"
+
+OpenTelemetry::SDK.configure
+
+OpenTelemetry.meter_provider.add_metric_reader(
+  OpenTelemetry::SDK::Metrics::Export::PeriodicMetricReader.new(
+    exporter: OpenTelemetry::Exporter::OTLP::Metrics::MetricsExporter.new,
+    export_interval_millis: 10_000
+  )
+)
+
+Redis::Observability.init(
+  Redis::Observability::OTelConfig.new(
+    metrics: Redis::Observability::MetricsConfig.new(enabled: true)
+  )
+)
+```
+
+The configuration applies to every client in the process, and the last `init` wins.
+
+- **Dependency.** `opentelemetry-metrics-api` is not a dependency of the gem; add it (or the SDK,
+  which brings it) to your own `Gemfile`. It needs Ruby 3.3 or newer. `init` raises `LoadError`
+  when metrics are enabled and the gem cannot be loaded.
+- **Meter provider.** The globally registered provider is used unless one is given as
+  `OTelConfig.new(meter_provider: ...)`. redis-rb never builds one and never shuts it down.
+- **Short-lived processes** (scripts, jobs) lose up to one export interval of metrics unless they
+  flush before exiting: call `Redis::Observability.shutdown`, which flushes and then stops
+  recording. `Redis::Observability.force_flush` only flushes. Both take `timeout:` in seconds.
+- **Options.** `MetricsConfig` also takes `enabled_metric_groups`, `include_commands`,
+  `exclude_commands`, `hide_pubsub_channel_names`, `hide_stream_names`, the `buckets_*`
+  boundaries and `custom_attributes`.
+
+See [specs/otel/design.md](specs/otel/design.md) for every option, the metrics and their
+attributes.
+
 ## Error Handling
 
 In general, if something goes wrong you'll get an exception. For example, if
