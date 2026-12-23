@@ -650,7 +650,26 @@ Redis::Observability.init(
 )
 ```
 
-The configuration applies to every client in the process, and the last `init` wins.
+The configuration applies to every client in the process (`Redis`, `Redis::Cluster` and
+`Redis::Distributed`, including clients created before the call), and the last `init` wins.
+
+Metrics are grouped, and `enabled_metric_groups` selects the groups to record:
+
+| Metric | Group | Default | One measurement per |
+| --- | --- | --- | --- |
+| `db.client.connection.create_time` | `:connection_basic` | yes | Connection opened, handshake included |
+| `redis.client.errors` | `:resiliency` | yes | Error returned to the application, or handled inside the client (a retried attempt, a followed cluster redirect) |
+
+A client can add attributes of its own to every measurement it produces, for example to tell a
+cache from a queue. Only `custom_attributes` is read from a client's config:
+
+```ruby
+cache = Redis.new(
+  otel_config: Redis::Observability::OTelConfig.new(
+    metrics: Redis::Observability::MetricsConfig.new(custom_attributes: { "app.component" => "cache" })
+  )
+)
+```
 
 - **Dependency.** `opentelemetry-metrics-api` is not a dependency of the gem; add it (or the SDK,
   which brings it) to your own `Gemfile`. It needs Ruby 3.3 or newer. `init` raises `LoadError`

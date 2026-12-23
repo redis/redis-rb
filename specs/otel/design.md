@@ -228,7 +228,7 @@ See [Which node an operation is attributed to](#which-node-an-operation-is-attri
 | `redis.client.operation.retry_attempts` | Attempts of the operation that failed and were retried inside the client. `0` when the first attempt answered |
 | `db.namespace` | The database the client was configured with, as a string; `0` when not set and for cluster. A later `SELECT` is not tracked |
 | `server.address`, `server.port` | Host and port of the node. For Sentinel, the resolved master or replica. For a Unix socket, the path and no port |
-| `network.peer.address`, `network.peer.port` | The resolved address of the socket, read when the connection opens |
+| `network.peer.address`, `network.peer.port` | The resolved address of the socket, read once per connection |
 | `error.type` | The class name of the `Redis::` error (`Redis::TimeoutError`, `Redis::WrongTypeError`, …) |
 | `redis.client.errors.category` | `auth`, `tls`, `network`, `server` or `other`. See [Errors](#errors) |
 | `db.response.status_code` | The prefix of the server's error reply (`WRONGTYPE`, `MOVED`). Absent when the reply does not start with one |
@@ -327,7 +327,8 @@ directly on the watched node. The same operation hook is therefore also installe
 adapter's `multi`, so a watched cluster transaction is measured as a `MULTI` operation like any
 other. See [Known limits](#known-limits) for what else happens inside a cluster `watch` block.
 
-Both hooks are installed by the first `init` that enables metrics. The middleware is registered
+Both hooks are installed by the first `init` that enables metrics. When `redis-clustering` is
+loaded after that, it installs the hook on its transaction adapter itself. The middleware is registered
 globally with redis-client, which is how it reaches the node connections of a cluster and
 Sentinel-resolved connections without any configuration plumbing. It ignores every driver
 configuration that redis-rb did not build, so an application that also uses redis-client directly
@@ -349,9 +350,21 @@ block. Retries and cluster redirects happen inside it.
    error attributes.
 
 The operation record is kept per fiber, so concurrent operations on different threads or fibers
-never see each other's state. Records nest: an operation started inside another one (for example
-a command sent on the client itself from within its own `pipelined` block) saves and restores the
-outer record.
+never see each other's state.
+
+Operations of one client do not nest. A measured call made inside an operation of the same client
+is part of that operation: its attempts are noted on the outer record and it is not counted on
+its own. Two cases rely on this:
+
+- `himport_set` is one operation around the recovery of a lost fieldset (re-prepare, then retry),
+  so the "no such fieldset" reply it recovers from is an internal error, not a surfaced one.
+- A command sent on the client itself from within its own `pipelined` or `multi` block belongs to
+  that `PIPELINE` or `MULTI` operation, and an error it raises is counted once.
+
+An operation of a different client started inside the block has its own record; the outer one is
+saved and restored. An error it raises is counted once, for the client it came from: when it
+propagates out of the enclosing block it is recognised as already counted and is not counted
+again for the outer client.
 
 What each operation covers:
 
@@ -552,6 +565,8 @@ Where the design differs from the HLD, and why:
   is raised by the driver after the handshake, where the attempt hook does not see it. It is
   counted when it is the error the operation ends with, but not as an internal error when the
   driver retries it, and the connection's `create_time` is still recorded.
+- **Clients used in a non-main Ractor are not measured.** The recording state is not shareable
+  between Ractors. Their commands run as if metrics were disabled.
 - **`init` after clients exist** applies to them, but the `otel_config:` of a client is read only
   when the client is created.
 - **Metrics of the OTel Ruby SDK are in development status** and its API still changes between
