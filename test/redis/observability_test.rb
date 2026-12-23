@@ -1,15 +1,10 @@
 # frozen_string_literal: true
 
 require "helper"
-require "redis/observability"
+require_relative "../support/observability_helper"
 
 class TestObservability < Minitest::Test
-  MetricsConfig = Redis::Observability::MetricsConfig
-  OTelConfig = Redis::Observability::OTelConfig
-
-  def teardown
-    Redis::Observability.shutdown
-  end
+  include ObservabilityHelper
 
   def test_metrics_config_defaults
     config = MetricsConfig.new
@@ -155,25 +150,5 @@ class TestObservability < Minitest::Test
     Redis::Observability.init(enabled_config(meter_provider: OpenTelemetry::Metrics::MeterProvider.new))
 
     assert_nil Redis::Observability.force_flush
-  end
-
-  private
-
-  def enabled_config(meter_provider: nil, **metrics)
-    OTelConfig.new(metrics: MetricsConfig.new(enabled: true, **metrics), meter_provider: meter_provider)
-  end
-
-  def skip_without_otel
-    skip("the OTel metrics gems need Ruby 3.3") if RUBY_VERSION < "3.3"
-  end
-
-  def sdk_provider
-    skip_without_otel
-    require "opentelemetry-metrics-sdk"
-
-    provider = OpenTelemetry::SDK::Metrics::MeterProvider.new
-    exporter = OpenTelemetry::SDK::Metrics::Export::InMemoryMetricPullExporter.new
-    provider.add_metric_reader(exporter)
-    [provider, exporter]
   end
 end

@@ -228,7 +228,7 @@ See [Which node an operation is attributed to](#which-node-an-operation-is-attri
 | `redis.client.operation.retry_attempts` | Attempts of the operation that failed and were retried inside the client. `0` when the first attempt answered |
 | `db.namespace` | The database the client was configured with, as a string; `0` when not set and for cluster. A later `SELECT` is not tracked |
 | `server.address`, `server.port` | Host and port of the node. For Sentinel, the resolved master or replica. For a Unix socket, the path and no port |
-| `network.peer.address`, `network.peer.port` | The resolved address of the socket, read when the connection opens |
+| `network.peer.address`, `network.peer.port` | The resolved address of the socket, read once per connection |
 | `error.type` | The class name of the `Redis::` error (`Redis::TimeoutError`, `Redis::WrongTypeError`, …) |
 | `redis.client.errors.category` | `auth`, `tls`, `network`, `server` or `other`. See [Errors](#errors) |
 | `db.response.status_code` | The prefix of the server's error reply (`WRONGTYPE`, `MOVED`). Absent when the reply does not start with one |
@@ -552,6 +552,8 @@ Where the design differs from the HLD, and why:
   is raised by the driver after the handshake, where the attempt hook does not see it. It is
   counted when it is the error the operation ends with, but not as an internal error when the
   driver retries it, and the connection's `create_time` is still recorded.
+- **Clients used in a non-main Ractor are not measured.** The recording state is not shareable
+  between Ractors. Their commands run as if metrics were disabled.
 - **`init` after clients exist** applies to them, but the `otel_config:` of a client is read only
   when the client is created.
 - **Metrics of the OTel Ruby SDK are in development status** and its API still changes between

@@ -109,8 +109,11 @@ class Redis
     class Recorder
       SHARED_ATTRIBUTES = {
         "db.system.name" => "redis",
-        "redis.client.library" => "redis-rb:#{Redis::VERSION}"
+        "redis.client.library" => "redis-rb:#{Redis::VERSION}".freeze
       }.freeze
+
+      AUTH_CODES = %w[NOAUTH WRONGPASS NOPERM].freeze
+      STATUS_CODE = /\A[A-Z][A-Z0-9_]{0,63}\z/
 
       attr_reader :config, :meter_provider, :meter
 
@@ -118,6 +121,21 @@ class Redis
         @config = config
         @meter_provider = meter_provider
         @meter = meter_provider.meter("redis-rb", version: Redis::VERSION)
+        if config.group_enabled?(:resiliency)
+          @errors = @meter.create_counter(
+            "redis.client.errors",
+            unit: "{error}",
+            description: "Errors returned to the application or handled inside the client"
+          )
+        end
+        if config.group_enabled?(:connection_basic)
+          @create_time = @meter.create_histogram(
+            "db.client.connection.create_time",
+            unit: "s",
+            description: "Time to create a connection, handshake included",
+            advisory: { explicit_bucket_boundaries: config.buckets_connection_create_time }
+          )
+        end
         freeze
       end
 
@@ -129,13 +147,281 @@ class Redis
         attributes.merge!(client) if client
         attributes
       end
+
+      # Closes an operation: its retried attempts are internal errors, the error it ended with
+      # (when it is one of ours) is the surfaced one.
+      def finish(operation, error, client_attributes)
+        return unless @errors
+
+        operation.retire unless error
+        retries = operation.internal&.size || 0
+        operation.internal&.each do |raw, config, peer|
+          count_error(raw, nil, config, peer, true, retries, client_attributes)
+        end
+        # Driver errors too: the cluster transaction adapter raises them untranslated.
+        return unless error.is_a?(Redis::BaseError) || error.is_a?(::RedisClient::Error)
+
+        raw, config, peer = operation.pending
+        count_error(error, raw, config || operation.config, peer || operation.peer, false, retries, client_attributes)
+      rescue StandardError
+        nil
+      end
+
+      def connection_created(duration, config)
+        return unless @create_time
+
+        builtin = node_attributes(config, nil)
+        builtin["db.namespace"] = config.db.to_s
+        @create_time.record(duration, attributes: attributes(builtin, config.custom[MARKER]))
+      rescue StandardError
+        nil
+      end
+
+      private
+
+      def count_error(error, raw, config, peer, internal, retries, client_attributes)
+        builtin = node_attributes(config, peer)
+        code = status_code(raw) || status_code(error)
+        builtin["error.type"] = redis_class(error).name
+        builtin["redis.client.errors.category"] = category(error, raw, code)
+        builtin["db.response.status_code"] = code if code
+        builtin["redis.client.errors.internal"] = internal
+        builtin["redis.client.operation.retry_attempts"] = retries
+        @errors.add(1, attributes: attributes(builtin, client_attributes))
+      end
+
+      def node_attributes(config, peer)
+        attributes = {}
+        # An unresolved sentinel config would ask the sentinels for its address.
+        return attributes if config.nil? || (config.sentinel? && !config.resolved?)
+
+        if config.path
+          attributes["server.address"] = config.path
+        else
+          attributes["server.address"] = config.host
+          attributes["server.port"] = config.port
+        end
+        if peer
+          attributes["network.peer.address"] = peer.ip_address
+          attributes["network.peer.port"] = peer.ip_port
+        end
+        attributes
+      end
+
+      # The class the application rescues: driver errors are reported as what they translate to.
+      def redis_class(error)
+        return error.class if error.is_a?(Redis::BaseError)
+
+        mapping = defined?(Redis::Cluster::Client) ? Redis::Cluster::Client::ERROR_MAPPING : Redis::Client::ERROR_MAPPING
+        driver_class = error.class.ancestors.find { |ancestor| mapping.key?(ancestor) }
+        driver_class ? mapping[driver_class] : error.class
+      end
+
+      # The prefix of the server's error reply, found on the driver error behind `error`.
+      def status_code(error)
+        4.times do
+          return unless error
+
+          code = error.code if error.respond_to?(:code)
+          return code if code.is_a?(String) && STATUS_CODE.match?(code)
+
+          error = error.cause
+        end
+        nil
+      end
+
+      def category(error, raw, code)
+        return "auth" if AUTH_CODES.include?(code)
+        return "server" if code || server_reply?(error)
+        return "tls" if tls?(raw) || tls?(error)
+        return "network" if redis_class(error) <= Redis::BaseConnectionError
+
+        "other"
+      end
+
+      def server_reply?(error)
+        error.is_a?(Redis::CommandError) || error.is_a?(::RedisClient::CommandError) ||
+          (defined?(Redis::Cluster::CommandErrorCollection) && error.is_a?(Redis::Cluster::CommandErrorCollection))
+      end
+
+      def tls?(error)
+        return false unless defined?(OpenSSL::SSL::SSLError)
+
+        4.times do
+          return false unless error
+          return true if error.is_a?(OpenSSL::SSL::SSLError)
+
+          error = error.cause
+        end
+        false
+      end
     end
+
+    # What the attempt hook notes about the operation running on the current fiber.
+    class Operation
+      attr_reader :internal, :pending, :config, :peer
+
+      # A network attempt starts: whatever failed before it was retried.
+      def attempt(config, peer)
+        retire
+        @config = config
+        @peer = peer
+      end
+
+      def failed(error, config, peer)
+        @pending = [error, config, peer]
+      end
+
+      def retire
+        return unless @pending
+
+        (@internal ||= []) << @pending
+        @pending = nil
+      end
+    end
+
+    # The operation hook, prepended onto Redis: one operation per command, pipeline or transaction.
+    module OperationHook
+      def pipelined(exception: true, &block)
+        Observability.operation(@options.dig(:custom, MARKER)) { super(exception: exception, &block) }
+      end
+
+      def multi(&block)
+        Observability.operation(@options.dig(:custom, MARKER)) { super(&block) }
+      end
+
+      private
+
+      def send_command(command, &block)
+        Observability.operation(@options.dig(:custom, MARKER)) { super(command, &block) }
+      end
+
+      def send_blocking_command(command, timeout, &block)
+        Observability.operation(@options.dig(:custom, MARKER)) { super(command, timeout, &block) }
+      end
+    end
+
+    # A cluster `watch` yields this adapter, whose `multi` never passes through Redis#multi.
+    module TransactionAdapterHook
+      def multi(&block)
+        Observability.operation(@client.config.client_config.dig(:custom, MARKER)) { super(&block) }
+      end
+    end
+
+    # The attempt hook, a redis-client middleware: one call per network attempt and per connection
+    # opened. Only configurations built by redis-rb (they carry MARKER) are measured.
+    module Middleware
+      def connect(config)
+        recorder = Observability.recorder
+        return super unless recorder && config.custom.key?(MARKER)
+
+        operation = Thread.current[OPERATION_KEY]
+        operation&.retire
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        begin
+          connection = super
+        rescue ::RedisClient::Error => error
+          operation&.failed(error, config, nil)
+          raise
+        end
+        redis_rb_otel_connected(recorder, started, config)
+        connection
+      end
+
+      def call(command, config)
+        operation = Thread.current[OPERATION_KEY]
+        return super unless operation && config.custom.key?(MARKER)
+
+        redis_rb_otel_attempt(operation, config) { super }
+      end
+
+      def call_pipelined(commands, config)
+        if (connecting = @redis_rb_otel_connecting)
+          @redis_rb_otel_connecting = nil
+          # The first pipeline after `connect` is the handshake, not an attempt.
+          return redis_rb_otel_handshake(*connecting, config) { super } if connecting[0].equal?(Observability.recorder)
+        end
+        operation = Thread.current[OPERATION_KEY]
+        return super unless operation && config.custom.key?(MARKER)
+
+        redis_rb_otel_attempt(operation, config) { super }
+      end
+
+      private
+
+      def redis_rb_otel_attempt(operation, config)
+        operation.attempt(config, redis_rb_otel_peer)
+        yield
+      rescue ::RedisClient::Error => error
+        operation.failed(error, config, @redis_rb_otel_peer)
+        raise
+      end
+
+      # Read once per connection: the cache is keyed by the connection object, which also covers
+      # connections opened while metrics were off.
+      def redis_rb_otel_peer
+        connection = client.instance_variable_get(:@raw_connection)
+        unless connection.equal?(@redis_rb_otel_peer_of)
+          @redis_rb_otel_peer_of = connection
+          @redis_rb_otel_peer = Observability.peer_address(connection)
+        end
+        @redis_rb_otel_peer
+      end
+
+      def redis_rb_otel_connected(recorder, started, config)
+        # A reconnection reuses the connection object.
+        @redis_rb_otel_peer_of = nil
+        if config.connection_prelude.empty? && !config.id && !config.sentinel?
+          recorder.connection_created(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, config)
+        else
+          @redis_rb_otel_connecting = [recorder, started]
+        end
+      rescue StandardError
+        nil
+      end
+
+      def redis_rb_otel_handshake(recorder, started, config)
+        operation = Thread.current[OPERATION_KEY]
+        begin
+          replies = yield
+        rescue ::RedisClient::Error => error
+          operation&.failed(error, config, @redis_rb_otel_peer)
+          raise
+        end
+        # The driver reads these replies without raising, then raises the first error it does
+        # not tolerate (CLIENT SETINFO is unknown to servers older than 7.2).
+        begin
+          failure = replies.find do |reply|
+            reply.is_a?(::RedisClient::CommandError) && !(reply.command[0] == "CLIENT" && reply.command[1] == "SETINFO")
+          end
+          if failure
+            operation&.failed(failure, config, @redis_rb_otel_peer)
+          else
+            recorder.connection_created(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, config)
+          end
+        rescue StandardError
+          nil
+        end
+        replies
+      end
+    end
+
+    # Key of `custom` in the driver configurations redis-rb builds; its value is the client's
+    # custom attributes.
+    MARKER = :redis_rb_otel
+    OPERATION_KEY = :redis_rb_otel_operation
 
     @recorder = nil
 
     class << self
+      # nil in a non-main Ractor, which cannot read it: clients there are not measured.
+      #
       # @api private
-      attr_reader :recorder
+      def recorder
+        @recorder
+      rescue Ractor::IsolationError
+        nil
+      end
 
       # Configures observability for every client of the process. The last call wins.
       #
@@ -145,6 +431,38 @@ class Redis
         raise ArgumentError, "expected a #{OTelConfig}, got #{config.inspect}" unless config.is_a?(OTelConfig)
 
         @recorder = (Recorder.new(config.metrics, resolve_meter_provider(config)) if config.metrics.enabled?)
+        install_hooks if @recorder
+        nil
+      end
+
+      # Runs the block as one operation of a client with the given custom attributes.
+      #
+      # @api private
+      def operation(client_attributes)
+        recorder = self.recorder
+        return yield unless recorder
+
+        outer = Thread.current[OPERATION_KEY]
+        operation = Thread.current[OPERATION_KEY] = Operation.new
+        begin
+          yield
+        rescue StandardError => error
+          raise
+        ensure
+          Thread.current[OPERATION_KEY] = outer
+          recorder.finish(operation, error, client_attributes)
+        end
+      end
+
+      # The remote address of a connection's socket. The hiredis driver does not expose it.
+      #
+      # @api private
+      def peer_address(connection)
+        return unless connection.is_a?(::RedisClient::RubyConnection)
+
+        address = connection.instance_variable_get(:@io)&.instance_variable_get(:@io)&.to_io&.remote_address
+        address if address&.ip?
+      rescue StandardError
         nil
       end
 
@@ -171,6 +489,14 @@ class Redis
       end
 
       private
+
+      # Idempotent, and repeated on every enabling `init` so that a cluster gem loaded in between
+      # is covered.
+      def install_hooks
+        ::RedisClient.register(Middleware)
+        ::Redis.prepend(OperationHook)
+        ::Redis::Cluster::TransactionAdapter.prepend(TransactionAdapterHook) if defined?(::Redis::Cluster::TransactionAdapter)
+      end
 
       def resolve_meter_provider(config)
         begin
