@@ -362,7 +362,9 @@ its own. Two cases rely on this:
   that `PIPELINE` or `MULTI` operation, and an error it raises is counted once.
 
 An operation of a different client started inside the block has its own record; the outer one is
-saved and restored.
+saved and restored. An error it raises is counted once, for the client it came from: when it
+propagates out of the enclosing block it is recognised as already counted and is not counted
+again for the outer client.
 
 What each operation covers:
 

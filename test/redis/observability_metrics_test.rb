@@ -139,6 +139,22 @@ class TestObservabilityMetrics < Minitest::Test
     assert_equal 1, errors.sum(&:value)
   end
 
+  def test_error_of_another_client_inside_a_pipeline_block_is_counted_once_for_that_client
+    start_metrics
+    outer = _new_client(otel_config: client_config("role" => "outer"))
+    inner = _new_client(otel_config: client_config("role" => "inner"))
+    inner.set("string", "value")
+
+    assert_raises(Redis::WrongTypeError) { outer.pipelined { inner.lpush("string", 1) } }
+    assert_raises(Redis::WrongTypeError) { outer.multi { inner.lpush("string", 1) } }
+
+    assert_equal 2, errors.sum(&:value)
+    assert_equal 2, errors("role" => "inner").sum(&:value)
+  ensure
+    outer&.close
+    inner&.close
+  end
+
   def test_recovered_himport_fieldset_loss_is_an_internal_error
     start_metrics
     sets = 0

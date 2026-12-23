@@ -160,9 +160,13 @@ class Redis
         end
         # Driver errors too: the cluster transaction adapter raises them untranslated.
         return unless error.is_a?(Redis::BaseError) || error.is_a?(::RedisClient::Error)
+        # Already counted by the operation it came from (another client used inside this
+        # operation's block), and only passing through.
+        return if error.instance_variable_defined?(:@redis_rb_otel_counted)
 
         raw, config, peer = operation.pending
         count_error(error, raw, config || operation.config, peer || operation.peer, false, retries, client_attributes)
+        error.instance_variable_set(:@redis_rb_otel_counted, true)
       rescue StandardError
         nil
       end
