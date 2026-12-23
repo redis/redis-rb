@@ -108,8 +108,12 @@ All of it lives in `lib/redis/observability.rb`, which is not required by `requi
 | --- | --- |
 | `Redis::Observability.init(config)` | Replaces any previous configuration; the last call wins. With metrics enabled it resolves the meter provider, asks it for the meter named `redis-rb` with version `Redis::VERSION`, and creates the instruments of the enabled groups. With metrics disabled it turns recording off. |
 | `Redis::Observability.enabled?` | `true` while metrics are being recorded. |
-| `Redis::Observability.force_flush` | Calls `force_flush` on the meter provider when it has that method, which SDK providers do. |
-| `Redis::Observability.shutdown` | Flushes, then stops recording. The meter provider belongs to the application and keeps running. |
+| `Redis::Observability.force_flush(timeout: nil)` | Calls `force_flush` on the meter provider when it has that method, which SDK providers do. |
+| `Redis::Observability.shutdown(timeout: nil)` | Flushes, then stops recording. The meter provider belongs to the application and keeps running. |
+
+`timeout:` is in seconds and is passed to the provider's `force_flush` unchanged. It lets a
+short-lived process cap how long the flush may take. With `nil` the flush is bounded only by the
+exporter's own timeout (`OTEL_EXPORTER_OTLP_TIMEOUT`, 10 seconds by default).
 
 `init` raises `LoadError`, with a message naming the gem and the Ruby requirement, when metrics
 are enabled and `opentelemetry-metrics-api` cannot be loaded. This is always the case on Ruby 3.2.
@@ -346,7 +350,8 @@ block. Retries and cluster redirects happen inside it.
 
 The operation record is kept per fiber, so concurrent operations on different threads or fibers
 never see each other's state. Records nest: an operation started inside another one (for example
-a command sent from within a `watch` block) saves and restores the outer record.
+a command sent on the client itself from within its own `pipelined` block) saves and restores the
+outer record.
 
 What each operation covers:
 
@@ -374,10 +379,35 @@ node is used.
 ### Connections
 
 `db.client.connection.create_time` covers opening the socket, the TLS handshake and the commands
-redis-rb sends on every new connection (`HELLO`/`AUTH`, `SELECT`, `CLIENT SETINFO`, …). It is
-recorded when that handshake completes, for the first connection and for every reconnection. A
-connection that fails to open records nothing here; its failure is counted as an error of the
-operation that needed it.
+sent on every new connection (`HELLO`/`AUTH`, `SELECT`, `CLIENT SETINFO`, `CLIENT SETNAME`, and
+`ROLE` for Sentinel). It is recorded when that handshake completes, for the first connection and
+for every reconnection.
+
+The driver reports a new connection to the attempt hook in two steps, and the hook joins them:
+
+1. `connect` wraps opening the socket and the TLS handshake only. The hook takes the start time
+   there and records nothing yet.
+2. The driver then sends the handshake commands as one pipeline, which reaches the hook as the
+   next `call_pipelined` on the same connection. The hook recognises it by that position, not by
+   its content, and records `create_time` when it returns, measured from the start time of
+   step 1.
+
+When a connection has no handshake commands (RESP2, no credentials, database 0, client
+identification turned off), there is no step 2 and the time is recorded at the end of step 1.
+
+The handshake pipeline is part of connecting, not an attempt of the operation that needed the
+connection:
+
+- It is not counted as an attempt and does not add to the number of retries.
+- It does not set the node of the operation. The attempt that follows on the same connection
+  does, with the same node.
+- The driver reads its replies without raising, so the hook inspects them. An error reply other
+  than to `CLIENT SETINFO` (which servers older than 7.2 reject, and the driver tolerates) means
+  the connection failed.
+
+A connection that fails, at either step, records no `create_time`. Its failure is noted on the
+operation that needed the connection like a failed attempt: counted as an internal error when the
+driver or redis-rb tries again, and as the surfaced error otherwise.
 
 Measured: the command connection of every client, each node connection of a cluster, the
 dedicated socket of a subscription, and the short-lived connections a Sentinel client opens to
@@ -450,7 +480,7 @@ are reported under the `Redis::` class they translate to.
 | The error a command, pipeline or transaction ends with | `false` |
 | A failed attempt that the driver retries (`reconnect_attempts`) | `true` |
 | A `MOVED` or `ASK` reply the cluster client follows | `true` |
-| The `NOPROTO` reply that triggers the RESP3-to-RESP2 fallback | `true` |
+| The failed `HELLO 3` handshake that triggers the RESP3-to-RESP2 fallback: a `NOPROTO` reply, or an unknown-command reply from a server older than Redis 6. A cluster client discovers its topology inside its first operation, from up to three startup nodes, so there it is one error per startup node asked | `true` |
 
 An operation that fails after two retries therefore counts three errors: two internal, one
 surfaced.
@@ -494,6 +524,7 @@ Where the design differs from the HLD, and why:
 | No `hist_aggregation` option | Choosing between explicit and exponential histograms is done with an SDK view |
 | Module methods (`Redis::Observability.init`) and no `get_observability_instance()` | The Ruby idiom for a process-wide singleton |
 | Group names are symbols (`:connection_basic`) | Ruby idiom; the HLD's `connection-basic` |
+| `shutdown` and `force_flush` take `timeout:` in seconds with no default; the HLD has `timeout_millis = 30000` | The Ruby SDK's convention; the value is passed to the provider unchanged |
 | Not available on Ruby 3.2 | The OTel metrics API needs Ruby 3.3 |
 
 ## Known limits
@@ -508,10 +539,19 @@ Where the design differs from the HLD, and why:
   - With the cluster client's non-default concurrency models, node calls run on worker threads
     and their failed attempts are not attributed to the operation. The operation's duration and
     surfaced error are still recorded.
-  - Inside a `watch` block, the `multi` is measured as a `MULTI` operation. The `WATCH` itself
-    and commands sent on the block's argument outside `multi` (typically the reads that decide
-    whether to run the transaction) go straight to the driver: they are not operations, so they
-    record no duration and no error.
+  - Inside a `watch` block, the `multi` is measured as a `MULTI` operation. Commands sent on the
+    block's argument outside `multi` (typically the reads that decide whether to run the
+    transaction) go straight to the driver: they are not operations, so they record no duration
+    and no error.
+- **`WATCH` is not an operation,** in any topology. `watch` sends it straight to the driver, and
+  measuring the `watch` call would time the application's block instead of the command. A `WATCH`
+  records no duration, and one that fails is not counted on `redis.client.errors`. On standalone,
+  Sentinel and `Redis::Distributed` clients, the commands and the `multi` inside the block are
+  ordinary operations.
+- **A Sentinel role check that fails** (the resolved server turned out to have the wrong role)
+  is raised by the driver after the handshake, where the attempt hook does not see it. It is
+  counted when it is the error the operation ends with, but not as an internal error when the
+  driver retries it, and the connection's `create_time` is still recorded.
 - **`init` after clients exist** applies to them, but the `otel_config:` of a client is read only
   when the client is created.
 - **Metrics of the OTel Ruby SDK are in development status** and its API still changes between
