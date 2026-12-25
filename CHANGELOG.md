@@ -1,3 +1,10 @@
+# Unreleased
+
+## Bug fixes
+
+- Fix the default timeout of `migrate`: it was sent in seconds, but Redis reads milliseconds, so a
+  connection timeout of 5 seconds became 5 ms.
+
 # 6.1.1
 
 ## Bug fixes
