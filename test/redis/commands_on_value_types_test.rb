@@ -195,7 +195,7 @@ class TestCommandsOnValueTypes < Minitest::Test
       assert ex.message =~ /port not specified/
 
       default_db = redis._client.db.to_i
-      default_timeout = redis._client.timeout.to_i
+      default_timeout = (redis._client.timeout * 1000).to_i # MIGRATE takes milliseconds
 
       # Test defaults
       actual = redis.migrate("foo", options)
