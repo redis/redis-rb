@@ -36,7 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         ruby_distribution: [MRI, TruffleRuby]
-        ruby_version: ["3.2", "3.3", "3.4", "4.0"]
+        ruby_version: ["3.2", "3.3", "3.4", "4.0", "4.1"]
         redis_version: ["7.2.14", "7.4.9", "8.2.6", "8.8.0", "8.10.0", "8.12.0"]
         driver: [default, hiredis]
         exclude:
@@ -46,6 +46,7 @@ jobs:
           - { ruby_distribution: TruffleRuby, ruby_version: "3.2" }
           - { ruby_distribution: TruffleRuby, ruby_version: "3.3" }
           - { ruby_distribution: TruffleRuby, ruby_version: "4.0" }
+          - { ruby_distribution: TruffleRuby, ruby_version: "4.1" }
     env:
       REDIS_VERSION: ${{ matrix.redis_version }}
       # RedisJSON et al. ship in Redis core only from 8.0. On the 7.2/7.4 rows the module tests
