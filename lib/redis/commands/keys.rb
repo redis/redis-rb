@@ -227,7 +227,7 @@ class Redis
       #   - `:host => String`: host of instance to migrate to
       #   - `:port => Integer`: port of instance to migrate to
       #   - `:db => Integer`: database to migrate to (default: same as source)
-      #   - `:timeout => Integer`: timeout (default: same as connection timeout)
+      #   - `:timeout => Integer`: timeout in milliseconds (default: same as connection timeout)
       #   - `:copy => Boolean`: Do not remove the key from the local instance.
       #   - `:replace => Boolean`: Replace existing key on the remote instance.
       # @return [String] `"OK"`
@@ -237,7 +237,7 @@ class Redis
         args << (options[:port] || raise(':port not specified'))
         args << (key.is_a?(String) ? key : '')
         args << (options[:db] || @client.db).to_i
-        args << (options[:timeout] || @client.timeout).to_i
+        args << (options[:timeout] || (@client.timeout.to_f * 1000)).to_i
         args << 'COPY' if options[:copy]
         args << 'REPLACE' if options[:replace]
         args += ['KEYS', *key] if key.is_a?(Array)

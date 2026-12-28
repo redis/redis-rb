@@ -340,7 +340,7 @@ class TestPipeliningCommands < Minitest::Test
   def test_nested_transaction_preserves_client_defaults
     raw_pipeline = mock("raw pipeline")
     client = Struct.new(:db, :timeout).new(2, 3)
-    migrate = [:migrate, "127.0.0.1", 6379, "key", 2, 3]
+    migrate = [:migrate, "127.0.0.1", 6379, "key", 2, 3000]
     raw_pipeline.expects(:call_v).with([:multi]).yields("OK")
     raw_pipeline.expects(:call_v).with(migrate).yields("QUEUED")
     raw_pipeline.expects(:call_v).with([:exec]).yields(["OK"])
