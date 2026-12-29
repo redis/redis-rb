@@ -519,6 +519,7 @@ module Lint
         r.zadd('{1}foo', %w[0 a 1 b 2 c 3 d])
         r.zadd('{1}foo2', %w[0 a 1 b 2 c 3 d])
         assert_equal ['{1}foo', [['d', 3.0]]], r.bzmpop(1.0, '{1}foo', '{1}foo2', modifier: "MAX")
+        assert_equal ['{1}foo2', [['d', 3.0]]], r.bzmpop(1.0, ['{1}missing', '{1}foo2'], modifier: "MAX")
       end
     end
 
@@ -533,6 +534,7 @@ module Lint
         r.zadd('{1}foo', %w[0 a 1 b 2 c 3 d])
         r.zadd('{1}foo2', %w[0 a 1 b 2 c 3 d])
         assert_equal ['{1}foo', [['d', 3.0]]], r.zmpop('{1}foo', '{1}foo2', modifier: "MAX")
+        assert_equal ['{1}foo2', [['d', 3.0]]], r.zmpop(['{1}missing', '{1}foo2'], modifier: "MAX")
       end
     end
 

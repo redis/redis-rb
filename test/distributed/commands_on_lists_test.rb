@@ -74,4 +74,16 @@ class TestDistributedCommandsOnLists < Minitest::Test
       r.brpoplpush('foo', 'bar', timeout: 1)
     end
   end
+
+  def test_mpop_with_array_keys
+    r.add_node("redis://127.0.0.1:#{PORT}/14")
+    r.flushdb
+
+    r.rpush('{1}foo', %w[a b c])
+    assert_equal ['{1}foo', ['a']], r.lmpop(['{1}foo', '{1}missing'])
+    assert_equal ['{1}foo', ['b']], r.blmpop(0.1, ['{1}foo', '{1}missing'])
+
+    assert_raises(Redis::Distributed::CannotDistribute) { r.lmpop(['foo', 'bar']) }
+    assert_raises(Redis::Distributed::CannotDistribute) { r.blmpop(0.1, ['foo', 'bar']) }
+  end
 end

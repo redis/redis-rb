@@ -761,6 +761,7 @@ class Redis
 
     # Iterate over keys, blocking and removing elements from the first non empty liist found.
     def blmpop(timeout, *keys, modifier: "LEFT", count: nil)
+      keys = keys.flatten(1)
       ensure_same_node(:blmpop, keys) do |node|
         node.blmpop(timeout, *keys, modifier: modifier, count: count)
       end
@@ -768,6 +769,7 @@ class Redis
 
     # Iterate over keys, removing elements from the first non list found.
     def lmpop(*keys, modifier: "LEFT", count: nil)
+      keys = keys.flatten(1)
       ensure_same_node(:lmpop, keys) do |node|
         node.lmpop(*keys, modifier: modifier, count: count)
       end
@@ -1006,6 +1008,7 @@ class Redis
 
     # Iterate over keys, blocking and removing members from the first non empty sorted set found.
     def bzmpop(timeout, *keys, modifier: "MIN", count: nil)
+      keys = keys.flatten(1)
       ensure_same_node(:bzmpop, keys) do |node|
         node.bzmpop(timeout, *keys, modifier: modifier, count: count)
       end
@@ -1013,6 +1016,7 @@ class Redis
 
     # Iterate over keys, removing members from the first non empty sorted set found.
     def zmpop(*keys, modifier: "MIN", count: nil)
+      keys = keys.flatten(1)
       ensure_same_node(:zmpop, keys) do |node|
         node.zmpop(*keys, modifier: modifier, count: count)
       end

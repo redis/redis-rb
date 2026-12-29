@@ -305,6 +305,7 @@ module Lint
 
         r.lpush('{1}foo2', %w[a b])
         assert_equal ['{1}foo', ['a']], r.blmpop(0.1, '{1}foo', '{1}foo2', modifier: "RIGHT")
+        assert_equal ['{1}foo2', ['b']], r.blmpop(0.1, ['{1}missing', '{1}foo2'])
       end
     end
 
@@ -318,6 +319,7 @@ module Lint
 
         r.lpush('{1}foo2', %w[a b])
         assert_equal ['{1}foo', ['a']], r.lmpop('{1}foo', '{1}foo2', modifier: "RIGHT")
+        assert_equal ['{1}foo2', ['b']], r.lmpop(['{1}missing', '{1}foo2'])
       end
     end
   end

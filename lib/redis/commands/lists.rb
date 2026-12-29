@@ -283,6 +283,7 @@ class Redis
       def blmpop(timeout, *keys, modifier: "LEFT", count: nil)
         raise ArgumentError, "Pick either LEFT or RIGHT" unless modifier == "LEFT" || modifier == "RIGHT"
 
+        keys = keys.flatten(1)
         args = [:blmpop, timeout, keys.size, *keys, modifier]
         args << "COUNT" << Integer(count) if count
 
@@ -309,6 +310,7 @@ class Redis
       def lmpop(*keys, modifier: "LEFT", count: nil)
         raise ArgumentError, "Pick either LEFT or RIGHT" unless modifier == "LEFT" || modifier == "RIGHT"
 
+        keys = keys.flatten(1)
         args = [:lmpop, keys.size, *keys, modifier]
         args << "COUNT" << Integer(count) if count
 

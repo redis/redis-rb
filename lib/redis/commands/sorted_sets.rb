@@ -188,6 +188,7 @@ class Redis
       def bzmpop(timeout, *keys, modifier: "MIN", count: nil)
         raise ArgumentError, "Pick either MIN or MAX" unless modifier == "MIN" || modifier == "MAX"
 
+        keys = keys.flatten(1)
         args = [:bzmpop, timeout, keys.size, *keys, modifier]
         args << "COUNT" << Integer(count) if count
 
@@ -220,6 +221,7 @@ class Redis
       def zmpop(*keys, modifier: "MIN", count: nil)
         raise ArgumentError, "Pick either MIN or MAX" unless modifier == "MIN" || modifier == "MAX"
 
+        keys = keys.flatten(1)
         args = [:zmpop, keys.size, *keys, modifier]
         args << "COUNT" << Integer(count) if count
 
