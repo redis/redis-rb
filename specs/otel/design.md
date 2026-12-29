@@ -218,6 +218,10 @@ the application, once the SDK applies the advisory. A view always wins over the 
 "Node known" means the operation reached the driver and the driver told us which node it used.
 See [Which node an operation is attributed to](#which-node-an-operation-is-attributed-to).
 
+"Failed" means the operation ended with a redis-rb or driver error. An exception raised by
+application code inside a `pipelined` or `multi` block still gets a duration, without error
+attributes.
+
 ### Attribute values
 
 | Attribute | Value |
@@ -387,7 +391,7 @@ node is used.
 | Cluster, single command | The node that served the last attempt, after any redirect |
 | Cluster, pipeline | The node of the last sub-pipeline sent; a pipeline can span several nodes |
 | `Redis::Distributed` | The node the key hashed to (each node is its own `Redis` client) |
-| The operation failed before reaching the driver | Unknown: no node attributes |
+| The operation failed before reaching the driver | Unknown: no node attributes, and `db.namespace` is `0` |
 
 ### Connections
 
@@ -441,6 +445,11 @@ the Sentinel processes to resolve a master. The last ones carry the address of t
 - Calls made inside a pipeline or a transaction are not recorded: their replies are not known
   until the batch is flushed.
 - Subscription control messages (`subscribe`, `unsubscribe`, …) are not counted.
+- A message is counted when it is handed to a callback. A subscription with no `message`,
+  `pmessage` or `smessage` callback counts nothing.
+- Keyspace notifications arrive through `psubscribe`, so they are counted as received messages.
+  Their channel names contain key names (`__keyspace@0__:user:42`): an application that uses
+  them with the `pubsub` group enabled should set `hide_pubsub_channel_names`.
 
 ### Why only synchronous instruments
 

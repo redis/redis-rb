@@ -38,6 +38,38 @@ class TestClusterObservability < Minitest::Test
     assert_empty errors("redis.client.errors.internal" => false)
   end
 
+  def test_duration_carries_the_last_node_and_the_followed_redirect
+    start_metrics(enabled_metric_groups: [:command])
+    redis.set("key", "value")
+    router = redis._client.send(:router)
+    owner = router.find_node_key([:get, "key"])
+    other = router.node_keys.find { |node_key| node_key != owner }
+    router.instance_variable_get(:@node).instance_variable_get(:@slots)[redis.cluster("keyslot", "key")] = other
+
+    assert_equal "value", redis.get("key")
+    redis.pipelined { |pipeline| pipeline.get("key") }
+
+    point = durations("db.operation.name" => "GET").first
+    assert_equal 1, point.count
+    assert_equal 1, point.attributes["redis.client.operation.retry_attempts"]
+    assert_equal owner.split(":").last.to_i, point.attributes["server.port"]
+    assert_equal "0", point.attributes["db.namespace"]
+    refute point.attributes.key?("error.type")
+    assert_equal 1, durations("db.operation.name" => "PIPELINE").sum(&:count)
+  end
+
+  def test_sharded_messages_and_stream_lag
+    start_metrics(enabled_metric_groups: %i[pubsub streaming])
+
+    redis.spublish("shard", "message")
+    redis.xadd("stream", { "field" => "value" })
+    redis.xread("stream", "0")
+
+    sharded = messages("redis.client.pubsub.sharded" => true, "redis.client.pubsub.channel" => "shard")
+    assert_equal 1, sharded.sum(&:value)
+    assert_equal 1, stream_lags("redis.client.stream.name" => "stream").sum(&:count)
+  end
+
   def test_node_connections_record_create_time_with_the_client_attributes
     start_metrics
     client = _new_client(otel_config: client_config("role" => "cache"))

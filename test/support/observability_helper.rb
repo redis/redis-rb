@@ -57,4 +57,16 @@ module ObservabilityHelper
   def create_times(attributes = {})
     data_points("db.client.connection.create_time", attributes)
   end
+
+  def durations(attributes = {})
+    data_points("db.client.operation.duration", attributes)
+  end
+
+  def messages(attributes = {})
+    data_points("redis.client.pubsub.messages", attributes)
+  end
+
+  def stream_lags(attributes = {})
+    data_points("redis.client.stream.lag", attributes)
+  end
 end

@@ -21,4 +21,14 @@ class TestDistributedObservability < Minitest::Test
   ensure
     distributed&.close
   end
+
+  def test_optional_metrics_are_recorded_by_the_nodes
+    start_metrics(enabled_metric_groups: %i[command pubsub])
+
+    r.set("key", "value")
+    r.publish("news", "message")
+
+    assert_equal 1, durations("db.operation.name" => "SET", "server.port" => PORT).sum(&:count)
+    assert_equal 1, messages("redis.client.pubsub.channel" => "news").sum(&:value)
+  end
 end
