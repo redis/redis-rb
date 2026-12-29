@@ -659,6 +659,36 @@ Metrics are grouped, and `enabled_metric_groups` selects the groups to record:
 | --- | --- | --- | --- |
 | `db.client.connection.create_time` | `:connection_basic` | yes | Connection opened, handshake included |
 | `redis.client.errors` | `:resiliency` | yes | Error returned to the application, or handled inside the client (a retried attempt, a followed cluster redirect) |
+| `db.client.operation.duration` | `:command` | no | Command, `pipelined` block (`PIPELINE`) or `multi` block (`MULTI`), retries included |
+| `redis.client.pubsub.messages` | `:pubsub` | no | Message published with `publish` / `spublish`, or delivered to a subscription callback |
+| `redis.client.stream.lag` | `:streaming` | no | Entry returned by `xread` / `xreadgroup`: how old it is when read |
+
+```ruby
+Redis::Observability::MetricsConfig.new(
+  enabled: true,
+  enabled_metric_groups: %i[connection_basic resiliency command pubsub streaming],
+  exclude_commands: %w[PING],        # or include_commands: only these get a duration
+  hide_pubsub_channel_names: true,   # leave channel names out of the attributes
+  hide_stream_names: true            # leave stream keys out of the attributes
+)
+```
+
+Channel and stream names become attribute values, so hide them when they are generated per user
+or per key. This includes keyspace notifications, which are counted as received messages and
+whose channel names contain key names.
+
+The Ruby SDK does not apply the bucket boundaries redis-rb suggests for its histograms yet, and
+its defaults are shaped for milliseconds. Until it does, register a view for each histogram you
+use:
+
+```ruby
+OpenTelemetry.meter_provider.add_view(
+  "db.client.operation.duration",
+  aggregation: OpenTelemetry::SDK::Metrics::Aggregation::ExplicitBucketHistogram.new(
+    boundaries: Redis::Observability::MetricsConfig::DEFAULT_BUCKETS_OPERATION_DURATION
+  )
+)
+```
 
 A client can add attributes of its own to every measurement it produces, for example to tell a
 cache from a queue. Only `custom_attributes` is read from a client's config:

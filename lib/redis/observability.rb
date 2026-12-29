@@ -114,6 +114,7 @@ class Redis
 
       AUTH_CODES = %w[NOAUTH WRONGPASS NOPERM].freeze
       STATUS_CODE = /\A[A-Z][A-Z0-9_]{0,63}\z/
+      COMMAND_NAME = /\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/
 
       attr_reader :config, :meter_provider, :meter
 
@@ -136,6 +137,29 @@ class Redis
             advisory: { explicit_bucket_boundaries: config.buckets_connection_create_time }
           )
         end
+        if config.group_enabled?(:command)
+          @duration = @meter.create_histogram(
+            "db.client.operation.duration",
+            unit: "s",
+            description: "Duration of a command, pipeline or transaction, retries included",
+            advisory: { explicit_bucket_boundaries: config.buckets_operation_duration }
+          )
+        end
+        if config.group_enabled?(:pubsub)
+          @pubsub = @meter.create_counter(
+            "redis.client.pubsub.messages",
+            unit: "{message}",
+            description: "Messages published or received"
+          )
+        end
+        if config.group_enabled?(:streaming)
+          @stream_lag = @meter.create_histogram(
+            "redis.client.stream.lag",
+            unit: "s",
+            description: "Age of a stream entry when it is read",
+            advisory: { explicit_bucket_boundaries: config.buckets_stream_processing_duration }
+          )
+        end
         freeze
       end
 
@@ -151,22 +175,69 @@ class Redis
       # Closes an operation: its retried attempts are internal errors, the error it ended with
       # (when it is one of ours) is the surfaced one.
       def finish(operation, error, client_attributes)
-        return unless @errors
-
+        finished = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         operation.retire unless error
         retries = operation.internal&.size || 0
-        operation.internal&.each do |raw, config, peer|
-          count_error(raw, nil, config, peer, true, retries, client_attributes)
-        end
         # Driver errors too: the cluster transaction adapter raises them untranslated.
-        return unless error.is_a?(Redis::BaseError) || error.is_a?(::RedisClient::Error)
-        # Already counted by the operation it came from (another client used inside this
-        # operation's block), and only passing through.
-        return if error.instance_variable_defined?(:@redis_rb_otel_counted)
-
+        error = nil unless error.is_a?(Redis::BaseError) || error.is_a?(::RedisClient::Error)
         raw, config, peer = operation.pending
-        count_error(error, raw, config || operation.config, peer || operation.peer, false, retries, client_attributes)
-        error.instance_variable_set(:@redis_rb_otel_counted, true)
+        config ||= operation.config
+        peer ||= operation.peer
+
+        if @errors
+          operation.internal&.each do |internal_error, internal_config, internal_peer|
+            count_error(internal_error, nil, internal_config, internal_peer, true, retries, client_attributes)
+          end
+          # An error already counted came from another client used inside this operation's
+          # block, and is only passing through.
+          if error && !error.instance_variable_defined?(:@redis_rb_otel_counted)
+            count_error(error, raw, config, peer, false, retries, client_attributes)
+            error.instance_variable_set(:@redis_rb_otel_counted, true) unless error.frozen?
+          end
+        end
+        return unless @duration
+
+        name = operation_name(operation.name)
+        return unless duration_recorded?(name)
+
+        builtin = node_attributes(config, peer)
+        builtin["db.operation.name"] = name if name
+        builtin["db.namespace"] = (config&.db || 0).to_s
+        builtin["redis.client.operation.retry_attempts"] = retries
+        error_attributes(builtin, error, raw) if error
+        @duration.record(finished - operation.started, attributes: attributes(builtin, client_attributes))
+      rescue StandardError
+        nil
+      end
+
+      # @param direction ["in", "out"]
+      def message(direction, channel, sharded, client_attributes)
+        return unless @pubsub
+
+        builtin = { "redis.client.pubsub.message.direction" => direction, "redis.client.pubsub.sharded" => sharded }
+        builtin["redis.client.pubsub.channel"] = channel.to_s unless @config.hide_pubsub_channel_names
+        @pubsub.add(1, attributes: attributes(builtin, client_attributes))
+      rescue StandardError
+        nil
+      end
+
+      # Records how old each entry of an XREAD or XREADGROUP reply is: now minus the millisecond
+      # part of its id.
+      def stream_entries(streams, group, client_attributes)
+        return unless @stream_lag && streams.is_a?(Hash)
+
+        now = Process.clock_gettime(Process::CLOCK_REALTIME, :millisecond)
+        streams.each do |stream, entries|
+          builtin = {}
+          builtin["redis.client.stream.name"] = stream.to_s unless @config.hide_stream_names
+          builtin["redis.client.stream.consumer_group"] = group.to_s if group
+          entry_attributes = attributes(builtin, client_attributes)
+          entries.each do |entry|
+            milliseconds = entry.first.to_s[/\A\d+/] or next
+            lag = (now - milliseconds.to_i) / 1000.0
+            @stream_lag.record(lag.negative? ? 0.0 : lag, attributes: entry_attributes)
+          end
+        end
       rescue StandardError
         nil
       end
@@ -185,13 +256,34 @@ class Redis
 
       def count_error(error, raw, config, peer, internal, retries, client_attributes)
         builtin = node_attributes(config, peer)
+        error_attributes(builtin, error, raw)
+        builtin["redis.client.errors.internal"] = internal
+        builtin["redis.client.operation.retry_attempts"] = retries
+        @errors.add(1, attributes: attributes(builtin, client_attributes))
+      end
+
+      def error_attributes(builtin, error, raw)
         code = status_code(raw) || status_code(error)
         builtin["error.type"] = redis_class(error).name
         builtin["redis.client.errors.category"] = category(error, raw, code)
         builtin["db.response.status_code"] = code if code
-        builtin["redis.client.errors.internal"] = internal
-        builtin["redis.client.operation.retry_attempts"] = retries
-        @errors.add(1, attributes: attributes(builtin, client_attributes))
+      end
+
+      # The verb of a command, in upper case. `Redis#call` accepts the command as one nested
+      # array, so the verb is the first leaf. Anything that is not a plain command name (it would
+      # be arguments, possibly secrets) gives no name at all.
+      def operation_name(name)
+        name = name.first while name.is_a?(Array)
+        name = name.to_s
+        name.upcase if COMMAND_NAME.match?(name)
+      end
+
+      # `include_commands` wins over `exclude_commands`.
+      def duration_recorded?(name)
+        included = @config.include_commands
+        return included.include?(name) unless included.empty?
+
+        !@config.exclude_commands.include?(name)
       end
 
       def node_attributes(config, peer)
@@ -263,11 +355,14 @@ class Redis
 
     # What the attempt hook notes about the operation running on the current fiber.
     class Operation
-      attr_reader :owner, :internal, :pending, :config, :peer
+      attr_reader :owner, :name, :started, :internal, :pending, :config, :peer
 
       # @param owner [Object] the client the operation runs on
-      def initialize(owner)
+      # @param name [String, Array] the operation name, or the command it is the first word of
+      def initialize(owner, name)
         @owner = owner
+        @name = name
+        @started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
 
       # A network attempt starts: whatever failed before it was retried.
@@ -292,33 +387,100 @@ class Redis
     # The operation hook, prepended onto Redis: one operation per command, pipeline or transaction.
     module OperationHook
       def pipelined(exception: true, &block)
-        Observability.operation(self, @options.dig(:custom, MARKER)) { super(exception: exception, &block) }
+        Observability.operation(self, "PIPELINE", @options.dig(:custom, MARKER)) { super(exception: exception, &block) }
       end
 
       def multi(&block)
-        Observability.operation(self, @options.dig(:custom, MARKER)) { super(&block) }
+        Observability.operation(self, "MULTI", @options.dig(:custom, MARKER)) { super(&block) }
       end
 
       # One operation around the fieldset recovery, so the error it recovers from is internal.
+      # Named like the command it sends (`HIMPORT SET`), as any other command is.
       def himport_set(key, fieldset_name, *values)
-        Observability.operation(self, @options.dig(:custom, MARKER)) { super }
+        Observability.operation(self, "HIMPORT", @options.dig(:custom, MARKER)) { super }
+      end
+
+      def publish(channel, message)
+        receivers = super
+        Observability.recorder&.message("out", channel, false, @options.dig(:custom, MARKER))
+        receivers
+      end
+
+      def spublish(channel, message)
+        receivers = super
+        Observability.recorder&.message("out", channel, true, @options.dig(:custom, MARKER))
+        receivers
+      end
+
+      def xread(*args, **options)
+        streams = super
+        Observability.recorder&.stream_entries(streams, nil, @options.dig(:custom, MARKER))
+        streams
+      end
+
+      def xreadgroup(group, *args, **options)
+        streams = super
+        Observability.recorder&.stream_entries(streams, group, @options.dig(:custom, MARKER))
+        streams
       end
 
       private
 
       def send_command(command, &block)
-        Observability.operation(self, @options.dig(:custom, MARKER)) { super(command, &block) }
+        Observability.operation(self, command, @options.dig(:custom, MARKER)) { super(command, &block) }
       end
 
       def send_blocking_command(command, timeout, &block)
-        Observability.operation(self, @options.dig(:custom, MARKER)) { super(command, timeout, &block) }
+        Observability.operation(self, command, @options.dig(:custom, MARKER)) { super(command, timeout, &block) }
+      end
+
+      # Counts each message handed to a `message`, `pmessage` or `smessage` callback, whenever
+      # the callback is registered: in the setup block, from another callback, or later.
+      def _subscription(method, timeout, channels, block)
+        return super unless block
+
+        client_attributes = @options.dig(:custom, MARKER)
+        counted = lambda do |subscription|
+          subscription.instance_variable_set(:@redis_rb_otel_attributes, client_attributes)
+          subscription.extend(CountedSubscription)
+          block.call(subscription)
+        end
+        super(method, timeout, channels, counted)
+      end
+    end
+
+    # Extends a Redis::Subscription so that the message callbacks it is given count what they
+    # receive. The channel is the argument before the payload in all three.
+    module CountedSubscription
+      def message(&block)
+        super(&redis_rb_otel_counted(block, false))
+      end
+
+      def pmessage(&block)
+        super(&redis_rb_otel_counted(block, false))
+      end
+
+      def smessage(&block)
+        super(&redis_rb_otel_counted(block, true))
+      end
+
+      private
+
+      def redis_rb_otel_counted(callback, sharded)
+        return unless callback
+
+        client_attributes = @redis_rb_otel_attributes
+        proc do |*event|
+          Observability.recorder&.message("in", event[-2], sharded, client_attributes)
+          callback.call(*event)
+        end
       end
     end
 
     # A cluster `watch` yields this adapter, whose `multi` never passes through Redis#multi.
     module TransactionAdapterHook
       def multi(&block)
-        Observability.operation(@client, @client.config.client_config.dig(:custom, MARKER)) { super(&block) }
+        Observability.operation(@client, "MULTI", @client.config.client_config.dig(:custom, MARKER)) { super(&block) }
       end
     end
 
@@ -453,7 +615,7 @@ class Redis
       # Runs the block as one operation of a client with the given custom attributes.
       #
       # @api private
-      def operation(owner, client_attributes)
+      def operation(owner, name, client_attributes)
         recorder = self.recorder
         return yield unless recorder
 
@@ -461,7 +623,7 @@ class Redis
         # Started inside an operation of the same client: part of that operation.
         return yield if outer && outer.owner.equal?(owner)
 
-        operation = Thread.current[OPERATION_KEY] = Operation.new(owner)
+        operation = Thread.current[OPERATION_KEY] = Operation.new(owner, name)
         begin
           yield
         rescue StandardError => error
