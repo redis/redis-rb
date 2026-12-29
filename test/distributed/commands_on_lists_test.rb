@@ -63,6 +63,42 @@ class TestDistributedCommandsOnLists < Minitest::Test
     end
   end
 
+  def test_lmpop_with_array_keys
+    target_version "7.0" do
+      r.lpush("{1}foo", %w[a b])
+      r.lpush("{1}foo2", %w[c d])
+
+      assert_equal ["{1}foo", ["b"]], r.lmpop(["{1}foo"])
+      assert_equal ["{1}foo", ["a"]], r.lmpop(["{1}foo", "{1}foo2"])
+    end
+  end
+
+  def test_blmpop_with_array_keys
+    target_version "7.0" do
+      r.lpush("{1}foo", %w[a b])
+      r.lpush("{1}foo2", %w[c d])
+
+      assert_equal ["{1}foo", ["b"]], r.blmpop(0.1, ["{1}foo"])
+      assert_equal ["{1}foo", ["a"]], r.blmpop(0.1, ["{1}foo", "{1}foo2"])
+    end
+  end
+
+  def test_lmpop_array_keys_on_different_nodes
+    target_version "7.0" do
+      assert_raises Redis::Distributed::CannotDistribute do
+        r.lmpop(["foo", "bar"])
+      end
+    end
+  end
+
+  def test_blmpop_array_keys_on_different_nodes
+    target_version "7.0" do
+      assert_raises Redis::Distributed::CannotDistribute do
+        r.blmpop(0.1, ["foo", "bar"])
+      end
+    end
+  end
+
   def test_rpoplpush
     assert_raises Redis::Distributed::CannotDistribute do
       r.rpoplpush('foo', 'bar')

@@ -522,6 +522,16 @@ module Lint
       end
     end
 
+    def test_bzmpop_with_array_keys
+      target_version('7.0') do
+        r.zadd('{1}foo', [[0, 'a'], [1, 'b']])
+        r.zadd('{1}foo2', [[0, 'c'], [1, 'd']])
+
+        assert_equal ['{1}foo', [['a', 0.0]]], r.bzmpop(1.0, ['{1}foo'])
+        assert_equal ['{1}foo', [['b', 1.0]]], r.bzmpop(1.0, ['{1}foo', '{1}foo2'])
+      end
+    end
+
     def test_zmpop
       target_version('7.0') do
         assert_nil r.zmpop('{1}foo')
@@ -533,6 +543,16 @@ module Lint
         r.zadd('{1}foo', %w[0 a 1 b 2 c 3 d])
         r.zadd('{1}foo2', %w[0 a 1 b 2 c 3 d])
         assert_equal ['{1}foo', [['d', 3.0]]], r.zmpop('{1}foo', '{1}foo2', modifier: "MAX")
+      end
+    end
+
+    def test_zmpop_with_array_keys
+      target_version('7.0') do
+        r.zadd('{1}foo', [[0, 'a'], [1, 'b']])
+        r.zadd('{1}foo2', [[0, 'c'], [1, 'd']])
+
+        assert_equal ['{1}foo', [['a', 0.0]]], r.zmpop(['{1}foo'])
+        assert_equal ['{1}foo', [['b', 1.0]]], r.zmpop(['{1}foo', '{1}foo2'])
       end
     end
 

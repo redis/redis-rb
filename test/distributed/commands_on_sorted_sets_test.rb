@@ -68,6 +68,42 @@ class TestDistributedCommandsOnSortedSets < Minitest::Test
     # Not implemented yet
   end
 
+  def test_zmpop_with_array_keys
+    target_version "7.0" do
+      r.zadd("{1}foo", [[0, "a"], [1, "b"]])
+      r.zadd("{1}foo2", [[0, "c"], [1, "d"]])
+
+      assert_equal ["{1}foo", [["a", 0.0]]], r.zmpop(["{1}foo"])
+      assert_equal ["{1}foo", [["b", 1.0]]], r.zmpop(["{1}foo", "{1}foo2"])
+    end
+  end
+
+  def test_bzmpop_with_array_keys
+    target_version "7.0" do
+      r.zadd("{1}foo", [[0, "a"], [1, "b"]])
+      r.zadd("{1}foo2", [[0, "c"], [1, "d"]])
+
+      assert_equal ["{1}foo", [["a", 0.0]]], r.bzmpop(1.0, ["{1}foo"])
+      assert_equal ["{1}foo", [["b", 1.0]]], r.bzmpop(1.0, ["{1}foo", "{1}foo2"])
+    end
+  end
+
+  def test_zmpop_array_keys_on_different_nodes
+    target_version "7.0" do
+      assert_raises(Redis::Distributed::CannotDistribute) do
+        r.zmpop(["foo", "bar"])
+      end
+    end
+  end
+
+  def test_bzmpop_array_keys_on_different_nodes
+    target_version "7.0" do
+      assert_raises(Redis::Distributed::CannotDistribute) do
+        r.bzmpop(1.0, ["foo", "bar"])
+      end
+    end
+  end
+
   def test_zunion
     assert_raises(Redis::Distributed::CannotDistribute) { super }
   end
