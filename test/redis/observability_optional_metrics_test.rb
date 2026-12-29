@@ -112,6 +112,27 @@ class TestObservabilityOptionalMetrics < Minitest::Test
     assert_equal ["GET"], names
   end
 
+  def test_operation_name_is_the_verb_only_for_array_form_calls
+    start_metrics(enabled_metric_groups: [:command], exclude_commands: ["GET"])
+
+    r.call([:set, "key", "secret-value"])
+    r.call([:get, "key"])
+    r.call("ECHO", "secret-value")
+
+    names = durations.map { |point| point.attributes["db.operation.name"] }
+    assert_equal %w[ECHO SET], names.sort
+  end
+
+  def test_no_operation_name_when_the_verb_is_not_a_command_name
+    start_metrics(enabled_metric_groups: [:command])
+
+    assert_raises(Redis::CommandError) { r.call("AUTH secret-password") }
+
+    assert_equal 1, durations.size
+    refute durations.first.attributes.key?("db.operation.name")
+    refute(durations.first.attributes.values.any? { |value| value.to_s.include?("secret") })
+  end
+
   def test_duration_carries_the_custom_attributes
     start_metrics(enabled_metric_groups: [:command], custom_attributes: { "env" => "test" })
     redis = _new_client(otel_config: client_config("role" => "cache"))
@@ -159,6 +180,33 @@ class TestObservabilityOptionalMetrics < Minitest::Test
     assert_equal 2, incoming.first.value
     assert_equal "news", incoming.first.attributes["redis.client.pubsub.channel"]
     assert_equal false, incoming.first.attributes["redis.client.pubsub.sharded"]
+  end
+
+  def test_callback_registered_from_another_callback_is_counted
+    start_metrics(enabled_metric_groups: [:pubsub])
+    subscribed = Queue.new
+    received = []
+    subscriber = _new_client
+    thread = Thread.new do
+      subscriber.subscribe("news") do |on|
+        on.subscribe do
+          on.message do |_channel, message|
+            received << message
+            subscriber.unsubscribe
+          end
+          subscribed << true
+        end
+      end
+    end
+    subscribed.pop
+
+    r.publish("news", "one")
+    thread.join(5) || flunk("the subscription did not end")
+
+    assert_equal ["one"], received
+    assert_equal 1, messages("redis.client.pubsub.message.direction" => "in").sum(&:value)
+  ensure
+    subscriber&.close
   end
 
   def test_message_received_through_a_pattern_carries_its_channel

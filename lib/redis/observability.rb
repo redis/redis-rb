@@ -114,6 +114,7 @@ class Redis
 
       AUTH_CODES = %w[NOAUTH WRONGPASS NOPERM].freeze
       STATUS_CODE = /\A[A-Z][A-Z0-9_]{0,63}\z/
+      COMMAND_NAME = /\A[A-Za-z][A-Za-z0-9_.-]{0,63}\z/
 
       attr_reader :config, :meter_provider, :meter
 
@@ -196,12 +197,11 @@ class Redis
         end
         return unless @duration
 
-        name = operation.name
-        name = name.first.to_s.upcase unless name.is_a?(String)
+        name = operation_name(operation.name)
         return unless duration_recorded?(name)
 
         builtin = node_attributes(config, peer)
-        builtin["db.operation.name"] = name
+        builtin["db.operation.name"] = name if name
         builtin["db.namespace"] = (config&.db || 0).to_s
         builtin["redis.client.operation.retry_attempts"] = retries
         error_attributes(builtin, error, raw) if error
@@ -267,6 +267,15 @@ class Redis
         builtin["error.type"] = redis_class(error).name
         builtin["redis.client.errors.category"] = category(error, raw, code)
         builtin["db.response.status_code"] = code if code
+      end
+
+      # The verb of a command, in upper case. `Redis#call` accepts the command as one nested
+      # array, so the verb is the first leaf. Anything that is not a plain command name (it would
+      # be arguments, possibly secrets) gives no name at all.
+      def operation_name(name)
+        name = name.first while name.is_a?(Array)
+        name = name.to_s
+        name.upcase if COMMAND_NAME.match?(name)
       end
 
       # `include_commands` wins over `exclude_commands`.
@@ -425,23 +434,46 @@ class Redis
         Observability.operation(self, command, @options.dig(:custom, MARKER)) { super(command, timeout, &block) }
       end
 
-      # Counts each message handed to a `message`, `pmessage` or `smessage` callback. The channel
-      # is the argument before the payload in all three.
+      # Counts each message handed to a `message`, `pmessage` or `smessage` callback, whenever
+      # the callback is registered: in the setup block, from another callback, or later.
       def _subscription(method, timeout, channels, block)
         return super unless block
 
         client_attributes = @options.dig(:custom, MARKER)
         counted = lambda do |subscription|
+          subscription.instance_variable_set(:@redis_rb_otel_attributes, client_attributes)
+          subscription.extend(CountedSubscription)
           block.call(subscription)
-          { "message" => false, "pmessage" => false, "smessage" => true }.each do |type, sharded|
-            callback = subscription.callbacks[type] or next
-            subscription.callbacks[type] = proc do |*event|
-              Observability.recorder&.message("in", event[-2], sharded, client_attributes)
-              callback.call(*event)
-            end
-          end
         end
         super(method, timeout, channels, counted)
+      end
+    end
+
+    # Extends a Redis::Subscription so that the message callbacks it is given count what they
+    # receive. The channel is the argument before the payload in all three.
+    module CountedSubscription
+      def message(&block)
+        super(&redis_rb_otel_counted(block, false))
+      end
+
+      def pmessage(&block)
+        super(&redis_rb_otel_counted(block, false))
+      end
+
+      def smessage(&block)
+        super(&redis_rb_otel_counted(block, true))
+      end
+
+      private
+
+      def redis_rb_otel_counted(callback, sharded)
+        return unless callback
+
+        client_attributes = @redis_rb_otel_attributes
+        proc do |*event|
+          Observability.recorder&.message("in", event[-2], sharded, client_attributes)
+          callback.call(*event)
+        end
       end
     end
 

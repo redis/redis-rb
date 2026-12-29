@@ -228,7 +228,7 @@ attributes.
 | --- | --- |
 | `db.system.name` | `redis` |
 | `redis.client.library` | `redis-rb:` followed by `Redis::VERSION` |
-| `db.operation.name` | The command name in upper case (`GET`, `EVALSHA`), `PIPELINE` or `MULTI` |
+| `db.operation.name` | The command name in upper case (`GET`, `EVALSHA`), `PIPELINE` or `MULTI`. Only the verb is used, also when `Redis#call` is given the command as one array. A verb that is not a plain command name (letters, digits, `.`, `_`, `-`) is left out, so arguments never end up in the attribute |
 | `redis.client.operation.retry_attempts` | Attempts of the operation that failed and were retried inside the client. `0` when the first attempt answered |
 | `db.namespace` | The database the client was configured with, as a string; `0` when not set and for cluster. A later `SELECT` is not tracked |
 | `server.address`, `server.port` | Host and port of the node. For Sentinel, the resolved master or replica. For a Unix socket, the path and no port |
@@ -446,7 +446,8 @@ the Sentinel processes to resolve a master. The last ones carry the address of t
   until the batch is flushed.
 - Subscription control messages (`subscribe`, `unsubscribe`, …) are not counted.
 - A message is counted when it is handed to a callback. A subscription with no `message`,
-  `pmessage` or `smessage` callback counts nothing.
+  `pmessage` or `smessage` callback counts nothing. It does not matter when the callback is
+  registered: in the setup block, from another callback, or while already subscribed.
 - Keyspace notifications arrive through `psubscribe`, so they are counted as received messages.
   Their channel names contain key names (`__keyspace@0__:user:42`): an application that uses
   them with the `pubsub` group enabled should set `hide_pubsub_channel_names`.
