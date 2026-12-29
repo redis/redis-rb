@@ -1783,7 +1783,7 @@ class Redis
     # Merge multiple HyperLogLog values into an unique value that will approximate the cardinality of the union of
     # the observed Sets of the source HyperLogLog structures.
     def pfmerge(dest_key, *source_key)
-      ensure_same_node(:pfmerge, [dest_key, *source_key]) do |node|
+      ensure_same_node(:pfmerge, [dest_key, *source_key.flatten(1)]) do |node|
         node.pfmerge(dest_key, *source_key)
       end
     end
