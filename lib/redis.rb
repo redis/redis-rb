@@ -69,6 +69,9 @@ class Redis
   #   lost (reconnect, failover, `RESET`). When `false`, the error is raised to the caller, who is
   #   responsible for retaining the schema and calling `himport_prepare` again. See the README
   #   "Bulk hash ingestion (HIMPORT)" section.
+  # @option options [Redis::Observability::OTelConfig] :otel_config Custom metric attributes of this
+  #   client. Only `metrics.custom_attributes` is read from it; everything else comes from the config
+  #   given to `Redis::Observability.init`. See the README "OpenTelemetry metrics" section.
   # @option options [String] :name The name of the server group to connect to.
   # @option options [Array] :sentinels List of sentinels to contact
   #
@@ -89,6 +92,13 @@ class Redis
     @himport_auto_prepare = @options.delete(:himport_auto_prepare) != false
     @himport_fieldsets = {}
     @subscription_client = nil
+    # The client's custom metric attributes (see Redis::Observability) travel in the driver
+    # config's `custom` hash, where the entry also marks the config as built by redis-rb.
+    otel_config = @options.delete(:otel_config)
+    custom = @options[:custom] || {}
+    if otel_config || !custom.key?(:redis_rb_otel)
+      @options[:custom] = custom.merge(redis_rb_otel: otel_config ? otel_config.metrics.custom_attributes : {}.freeze)
+    end
 
     @client = build_client
   end

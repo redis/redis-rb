@@ -271,3 +271,6 @@ end
 
 require "redis/cluster/client"
 require "redis/cluster/keyspace_notifications"
+
+# Metrics were enabled before this gem was loaded: hook the transaction adapter as well.
+Redis::Observability.install_hooks if defined?(Redis::Observability) && Redis::Observability.hooks_installed?
