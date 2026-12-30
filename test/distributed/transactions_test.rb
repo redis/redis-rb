@@ -19,6 +19,58 @@ class TestDistributedTransactions < Minitest::Test
     end
   end
 
+  def test_watch_with_array_keys_on_different_nodes
+    assert_raises Redis::Distributed::CannotDistribute do
+      r.watch(["foo", "bar"])
+    end
+  end
+
+  def test_watch_with_array_keys
+    r.watch(["{qux}foo", "{qux}bar"])
+    assert_nil r.get("{qux}foo")
+
+    result = r.multi do |transaction|
+      transaction.set("{qux}foo", 1)
+    end
+
+    assert_equal ["OK"], result
+    assert_equal "1", r.get("{qux}foo")
+  end
+
+  def test_watch_with_array_keys_uses_tags_for_routing
+    redis = Redis::Distributed.new(["redis://127.0.0.1:#{PORT}/14", *NODES], _format_options(protocol: PROTOCOL))
+    keys = (1..100).map do |i|
+      ["{tag#{i}}foo", "{tag#{i}}bar"]
+    end.find do |candidate|
+      redis.node_for(candidate).id != redis.node_for(candidate.first).id
+    end
+
+    redis.watch(keys) do
+      result = redis.multi do |transaction|
+        transaction.set(keys[0], 1)
+        transaction.set(keys[1], 2)
+      end
+
+      assert_equal ["OK", "OK"], result
+    end
+
+    assert_equal "1", redis.get(keys[0])
+    assert_equal "2", redis.get(keys[1])
+  ensure
+    redis&.close
+  end
+
+  def test_watch_with_single_array_key
+    r.watch(["foo"])
+
+    result = r.multi do |transaction|
+      transaction.set("foo", 1)
+    end
+
+    assert_equal ["OK"], result
+    assert_equal "OK", r.set("foo", 2)
+  end
+
   def test_watch_unwatch_without_clustering
     assert_raises Redis::Distributed::CannotDistribute do
       r.watch("foo", "bar")
