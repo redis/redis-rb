@@ -1464,6 +1464,7 @@ class Redis
 
     # Watch the given keys to determine execution of the MULTI/EXEC block.
     def watch(*keys, &block)
+      keys = keys.flatten(1)
       ensure_same_node(:watch, keys) do |node|
         watch_key = @watch_key = key_tag(keys.first) || keys.first.to_s
         @released_watch_key = nil
