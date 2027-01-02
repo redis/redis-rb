@@ -20,7 +20,7 @@ class Redis
     def initialize(node_configs, options = {})
       @tag = options[:tag] || /^\{(.+?)\}/
       @ring = options[:ring] || HashRing.new
-      @node_configs = node_configs.map(&:dup)
+      @node_configs = []
       @default_options = options.dup
       # Schemas registered via himport_prepare, replayed to nodes that join the ring later (see
       # #add_node) so ring membership changes don't leave nodes without the fieldsets that
@@ -43,6 +43,7 @@ class Redis
     end
 
     def add_node(options)
+      node_config = options.dup
       options = { url: options } if options.is_a?(String)
       options = @default_options.merge(options)
       options.delete(:tag)
@@ -53,6 +54,7 @@ class Redis
       # a populated registry to self-recover from "no such fieldset".
       @himport_fieldsets.each { |name, fields| node.himport_prepare(name, fields) }
       @ring.add_node node
+      @node_configs << node_config
     end
 
     # Change the selected database for the current connection.
@@ -1826,7 +1828,9 @@ class Redis
     end
 
     def dup
-      self.class.new(@node_configs, @default_options)
+      options = @default_options.dup
+      options.delete(:ring)
+      self.class.new(@node_configs, options)
     end
 
     protected
