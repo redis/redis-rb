@@ -49,6 +49,14 @@ class TestDistributedInternals < Minitest::Test
     assert_equal clients + 1, redis.info[0]["connected_clients"].to_i
   end
 
+  def test_dup_includes_nodes_added_after_initialization
+    redis = Redis::Distributed.new(["redis://127.0.0.1:#{PORT}/15"])
+    redis.add_node("redis://127.0.0.1:#{PORT.next}/15")
+
+    assert_equal redis.nodes.map { |node| node._client.server_url },
+                 redis.dup.nodes.map { |node| node._client.server_url }
+  end
+
   def test_keeps_options_after_dup
     r1 = Redis::Distributed.new(NODES, tag: /^(\w+):/)
 
